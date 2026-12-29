@@ -370,8 +370,8 @@ struct ShuntView: View {
             } label: {
                 Label("添加规则", systemImage: "plus.circle.fill")
                     .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 30)
+                    .padding(.vertical, 12)
             }
             .glassButton(prominent: true)
             .disabled(vm.busyMessage != nil || vm.shunt == nil)
@@ -657,7 +657,6 @@ struct NodePickerView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
         .tint(.fancyAccent)
     }
 
