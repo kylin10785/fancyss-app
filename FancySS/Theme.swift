@@ -50,8 +50,7 @@ struct ToastView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(isError ? Color.red.opacity(0.85) : Color.fancyAccent.opacity(0.9),
-                    in: Capsule())
+        .glassCapsule(tint: isError ? Color.red.opacity(0.85) : Color.fancyAccent.opacity(0.9))
         .shadow(radius: 6)
     }
 }
