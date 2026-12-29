@@ -1,10 +1,12 @@
 import SwiftUI
+import UIKit
 
-/// 分流页 v1.4.1：照 fancyss 插件「高级分流」双栏版式重做。
+/// 分流页 v1.4.3：照 fancyss 插件「高级分流」双栏版式重做。
 /// 左匹配规则、右出站、中间彩色虚线连接（两边方块收窄、字体小一号，
 /// 虚线尽量长），左侧一条竖虚线总线串起全部规则。
 /// 手机画面小做减法：去掉顶部状态卡 / 流量条 / 分流检测 / DNS 区，
-/// 排序模式行内只显示规则盒（出站/虚线透明占位），拖起的只有方块本身；
+/// 拖拽排序为自定义手势（禁用 List onMove 的整行快照）：长按规则盒
+/// 抬起浮层跟随手指，其他行实时让位，松手写入草稿；
 /// 只留设备分流条 → 剩余主机 gate → 规则↔出站 → 兜底 → 添加规则。
 /// 卡片/按钮走液态玻璃（Glass.swift）：深色天选青辉光、浅色浅玻璃。
 /// 改动仍先进入待保存草稿，底部悬浮条一次批量提交。
@@ -19,8 +21,14 @@ struct ShuntView: View {
     @State private var ruleToDelete: ShuntRule?
     @State private var showFallbackPicker = false
     @State private var expandedDeviceGroups: Set<String> = []
+    // 自定义拖拽排序（不用 List onMove：长按会抬起整行白底快照）
+    @State private var dragOrder: [ShuntRule]?
+    @State private var draggingID: String?
+    @State private var dragTranslation: CGFloat = 0
+    @State private var rowFrames: [String: CGRect] = [:]
+    @State private var dragStartFrame: CGRect?
 
-    private var rules: [ShuntRule] { vm.displayRules }
+    private var rules: [ShuntRule] { dragOrder ?? vm.displayRules }
     private var isDark: Bool { colorScheme == .dark }
 
     /// 每条规则一条线色（插件同款：青/蓝/紫/金循环）
@@ -48,6 +56,10 @@ struct ShuntView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .coordinateSpace(name: "shuntList")
+            .scrollDisabled(draggingID != nil)
+            .overlay(alignment: .topLeading) { dragFloatingBox }
+            .onPreferenceChange(RowFrameKey.self) { rowFrames = $0 }
             .background(pageBackground.ignoresSafeArea())
             .environment(\.editMode, $editMode)
             .navigationTitle("高级分流")
@@ -372,6 +384,11 @@ struct ShuntView: View {
                 ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
                     ruleWireRow(index: index, rule: rule, isLast: false)
                         .plainRow()
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(
+                                key: RowFrameKey.self,
+                                value: [rule.id: geo.frame(in: .named("shuntList"))])
+                        })
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 ruleToDelete = rule
@@ -400,11 +417,7 @@ struct ShuntView: View {
                             .disabled(vm.isDraftBusy)
                         }
                 }
-                .onMove { source, destination in
-                    var reordered = rules
-                    reordered.move(fromOffsets: source, toOffset: destination)
-                    vm.draftReorderRules(reordered)
-                }
+                .moveDisabled(true)
                 fallbackWireRow
                     .plainRow()
             }
@@ -491,23 +504,103 @@ struct ShuntView: View {
 
     private func ruleWireRow(index: Int, rule: ShuntRule, isLast: Bool) -> some View {
         let color = rule.enabled ? wireColor(index) : Color.gray
-        // 排序模式：List 拖动会把整行快照抬起，只让规则盒可见、
-        // 总线/虚线/出站盒透明占位，拖起的就只有方块本身
-        let sorting = editMode.isEditing
+        let isDragging = draggingID == rule.id
         return HStack(spacing: 0) {
             busColumn(color: color, isLast: isLast)
-                .opacity(sorting ? 0 : 1)
-            ruleBox(index: index, rule: rule, color: color)
-                .frame(width: 118)
+            // 被拖的规则盒原位留虚线占位，浮层单独跟随手指
+            Group {
+                if isDragging {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(color.opacity(0.5),
+                                      style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .frame(height: 52)
+                } else {
+                    ruleBox(index: index, rule: rule, color: color)
+                }
+            }
+            .frame(width: 118)
+            .contentShape(Rectangle())
+            .gesture(dragGesture(for: rule))
             wire(color: color)
-                .opacity(sorting ? 0 : 1)
             outboundBox(target: rule.target, color: color,
                         badge: nil, dimmed: !rule.enabled)
                 .frame(width: 136)
-                .opacity(sorting ? 0 : 1)
         }
         .opacity(rule.enabled ? 1 : 0.55)
-        .animation(.easeInOut(duration: 0.2), value: sorting)
+    }
+
+    // MARK: - 自定义拖拽排序（只抬规则方块）
+
+    /// 浮层：被拖规则盒的副本，定位在原行位置 + 手指位移
+    @ViewBuilder
+    private var dragFloatingBox: some View {
+        if let id = draggingID,
+           let index = rules.firstIndex(where: { $0.id == id }),
+           let frame = dragStartFrame {
+            let rule = rules[index]
+            let color = rule.enabled ? wireColor(index) : Color.gray
+            ruleBox(index: index, rule: rule, color: color)
+                .frame(width: 118)
+                .scaleEffect(1.04)
+                .shadow(color: color.opacity(0.45), radius: 10, y: 4)
+                .offset(x: frame.minX + 18,
+                        y: frame.minY + (frame.height - 52) / 2 + dragTranslation)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func dragGesture(for rule: ShuntRule) -> some Gesture {
+        // 排序模式直接拖；普通模式长按 0.3s 后拖（点按编辑/滑动操作不受影响）
+        let press = LongPressGesture(minimumDuration: editMode.isEditing ? 0.05 : 0.3)
+        let drag = DragGesture(minimumDistance: 0, coordinateSpace: .named("shuntList"))
+        return press.sequenced(before: drag)
+            .onChanged { value in
+                guard case .second(true, let dragValue?) = value else { return }
+                if draggingID == nil {
+                    guard rules.count > 1, !vm.isDraftBusy else { return }
+                    draggingID = rule.id
+                    dragStartFrame = rowFrames[rule.id]
+                    dragOrder = rules
+                    dragTranslation = 0
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                }
+                guard draggingID == rule.id else { return }
+                dragTranslation = dragValue.translation.height
+                updateDragTarget(ruleID: rule.id)
+            }
+            .onEnded { _ in
+                guard draggingID == rule.id else { return }
+                if let order = dragOrder,
+                   order.map(\.id) != vm.displayRules.map(\.id) {
+                    vm.draftReorderRules(order)
+                }
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    draggingID = nil
+                    dragStartFrame = nil
+                    dragOrder = nil
+                    dragTranslation = 0
+                }
+            }
+    }
+
+    /// 拖动中心越过相邻行中心时，预览顺序实时让位
+    private func updateDragTarget(ruleID: String) {
+        guard var order = dragOrder,
+              let from = order.firstIndex(where: { $0.id == ruleID }),
+              let frame = dragStartFrame else { return }
+        let centerY = frame.midY + dragTranslation
+        var target = from
+        for (i, r) in order.enumerated() where r.id != ruleID {
+            guard let f = rowFrames[r.id] else { continue }
+            if i < from, centerY < f.midY { target = min(target, i) }
+            if i > from, centerY > f.midY { target = max(target, i) }
+        }
+        guard target != from else { return }
+        let moved = order.remove(at: from)
+        order.insert(moved, at: target)
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            dragOrder = order
+        }
     }
 
     private var fallbackWireRow: some View {
@@ -758,6 +851,15 @@ struct DashedLine: Shape {
             path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
         }
         return path
+    }
+}
+
+/// 规则行在 List 坐标系中的位置（拖拽浮层定位/让位判定）
+struct RowFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect],
+                       nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
