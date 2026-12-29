@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 分流页 v1.5.0：照 fancyss 插件「高级分流」双栏版式重做。
+/// 分流页 v1.5.1：照 fancyss 插件「高级分流」双栏版式重做。
 /// 左匹配规则、右出站、中间彩色虚线连接（两边方块收窄、字体小一号，
 /// 虚线尽量长），左侧一条竖虚线总线串起全部规则。
 /// 手机画面小做减法：去掉顶部状态卡 / 流量条 / 分流检测 / DNS 区，
@@ -66,6 +66,7 @@ struct ShuntView: View {
                 remainingSection
             }
             .listStyle(.plain)
+            .scrollDisabled(dragRuleID != nil || dragOutboundKey != nil)
             .scrollContentBackground(.hidden)
             .background(pageBackground.ignoresSafeArea())
             .navigationTitle("高级分流")
@@ -556,21 +557,11 @@ struct ShuntView: View {
                         .zIndex(dragging ? 3 : 1)
                         .shadow(color: dragging ? Color.black.opacity(0.18) : .clear,
                                 radius: 8, y: 3)
-                        .contextMenu {
-                            Button("编辑", systemImage: "pencil") { editingRule = rule }
-                            Button("复制", systemImage: "doc.on.doc") {
-                                withAnimation { vm.draftCopyRule(rule) }
-                            }
-                            Button(rule.enabled ? "暂停" : "启用",
-                                   systemImage: rule.enabled ? "pause" : "play") {
-                                withAnimation {
-                                    vm.draftToggle(rule: rule, enabled: !rule.enabled)
-                                }
-                            }
-                            Button("删除", systemImage: "trash", role: .destructive) {
-                                ruleToDelete = rule
-                            }
-                        }
+                        // 无长按菜单：长按盒身直接拖（编辑/复制/暂停/删除
+                        // 走盒内小图标），菜单会拦截长按导致拖不动
+                        .highPriorityGesture(longPressDrag { dy, ended in
+                            dragRule(id: rule.id, dy: dy, ended: ended)
+                        })
                 }
                 // 左列兜底（固定最下）
                 fallbackLeftBox
@@ -595,6 +586,9 @@ struct ShuntView: View {
                                 showFallbackPicker = true
                             }
                         }
+                        .highPriorityGesture(longPressDrag { dy, ended in
+                            dragOutbound(key: outbound.key, dy: dy, ended: ended)
+                        })
                         .offset(x: rightX,
                                 y: CGFloat(index) * Self.rowH
                                     + (dragging ? dragOutboundOffset : 0))
@@ -611,23 +605,44 @@ struct ShuntView: View {
                    value: previewOutboundKeys)
     }
 
-    /// 拖动手柄（插件 ⋮⋮ 同款）：按住拖，只抬方块，线跟随
+    /// 拖动手柄（插件 ⋮⋮ 同款）：按住直接拖，只抬方块，线跟随。
+    /// 高优先级手势抢过 List 滚动，否则竖拖被列表滚走、拖不动。
     private func grip(height: CGFloat = ShuntView.boxH,
                       onDrag: @escaping (CGFloat, Bool) -> Void) -> some View {
         Image(systemName: "line.3.horizontal")
             .font(.caption2)
             .foregroundStyle(.secondary)
-            .frame(width: 16, height: height)
+            .frame(width: 24, height: max(height, 20))
             .contentShape(Rectangle())
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { onDrag($0.translation.height, false) }
                     .onEnded { onDrag($0.translation.height, true) }
             )
     }
 
+    /// 盒身长按拖：长按 0.3s 抬起后跟随手指。快点按时
+    /// 长按手势失败，盒内按钮/点盒编辑照常触发。
+    private func longPressDrag(
+        _ onDrag: @escaping (CGFloat, Bool) -> Void
+    ) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.3)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                if case .second(true, let drag) = value, let drag {
+                    onDrag(drag.translation.height, false)
+                }
+            }
+            .onEnded { value in
+                if case .second(true, let drag) = value {
+                    onDrag(drag?.translation.height ?? 0, true)
+                }
+            }
+    }
+
     private func dragRule(id: String, dy: CGFloat, ended: Bool) {
         guard rules.count > 1, !vm.isDraftBusy else { return }
+        if ended, dragRuleID == nil { return } // 长按抬起但没拖动
         if dragRuleID == nil {
             dragRuleID = id
             previewRuleIDs = vm.displayRules.map(\.id)
@@ -660,6 +675,7 @@ struct ShuntView: View {
 
     private func dragOutbound(key: String, dy: CGFloat, ended: Bool) {
         guard outbounds.count > 1 else { return }
+        if ended, dragOutboundKey == nil { return }
         if dragOutboundKey == nil {
             dragOutboundKey = key
             previewOutboundKeys = outbounds.map(\.key)
