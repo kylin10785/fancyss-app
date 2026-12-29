@@ -1,0 +1,213 @@
+import Foundation
+
+@MainActor
+final class AppViewModel: ObservableObject {
+    @Published var status: StatusResponse?
+    @Published var nodes: [Node] = []
+    @Published var shunt: ShuntResponse?
+    @Published var dns: DNSResponse?
+    @Published var logLines: [String] = []
+    @Published var traffic: TrafficResponse?
+
+    @Published var isLoading = false
+    @Published var busyMessage: String?
+    @Published var errorMessage: String?
+    @Published var toast: String?
+    @Published var toastIsError = false
+
+    private var toastTask: Task<Void, Never>?
+
+    func showToast(_ message: String, isError: Bool = false) {
+        toast = message
+        toastIsError = isError
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if !Task.isCancelled { toast = nil }
+        }
+    }
+
+    // MARK: - 刷新
+
+    func refreshHome(using client: APIClient) async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            async let s = client.status()
+            async let n = client.nodes()
+            status = try await s
+            nodes = try await n
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        // 流量单独取，失败不影响首页
+        traffic = try? await client.traffic()
+    }
+
+    func refreshNodes(using client: APIClient) async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            nodes = try await client.nodes()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshShunt(using client: APIClient) async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            async let sh = client.shunt()
+            async let n = client.nodes()
+            shunt = try await sh
+            nodes = try await n
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        dns = try? await client.dns()
+    }
+
+    func refreshLog(using client: APIClient) async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            logLines = try await client.log(lines: 200)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - 操作
+
+    func toggle(enable: Bool, using client: APIClient) async {
+        busyMessage = enable ? "正在开启…" : "正在关闭…"
+        defer { busyMessage = nil }
+        do {
+            try await client.toggle(enable: enable)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await refreshHome(using: client)
+            showToast(enable ? "已开启" : "已关闭")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            await refreshHome(using: client)
+        }
+    }
+
+    func switchTo(_ node: Node, using client: APIClient) async {
+        busyMessage = "正在切换节点…"
+        defer { busyMessage = nil }
+        do {
+            try await client.switchNode(id: node.id)
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await refreshHome(using: client)
+            showToast("已切换到 \(node.name)")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func ping(_ node: Node, using client: APIClient) async {
+        busyMessage = "正在测速 \(node.name)…"
+        defer { busyMessage = nil }
+        do {
+            let resp = try await client.ping(id: node.id)
+            if let ms = resp.latencyMs,
+               let idx = nodes.firstIndex(where: { $0.id == node.id }) {
+                let old = nodes[idx]
+                nodes[idx] = Node(id: old.id, name: old.name, latencyMs: ms, current: old.current)
+                showToast("\(node.name)：\(ms) ms")
+            } else {
+                await refreshNodes(using: client)
+                showToast("测速完成")
+            }
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func pingAll(using client: APIClient) async {
+        busyMessage = "正在全部测速，可能要等一会儿…"
+        defer { busyMessage = nil }
+        do {
+            let resp = try await client.pingAll()
+            if let updated = resp.nodes, !updated.isEmpty {
+                nodes = updated
+            } else {
+                await refreshNodes(using: client)
+            }
+            showToast("全部测速完成")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func restart(using client: APIClient) async {
+        busyMessage = "正在重启插件…"
+        defer { busyMessage = nil }
+        do {
+            try await client.restart()
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await refreshHome(using: client)
+            showToast("重启完成")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func subscribe(using client: APIClient) async {
+        busyMessage = "正在更新订阅…"
+        defer { busyMessage = nil }
+        do {
+            try await client.subscribe()
+            await refreshHome(using: client)
+            showToast("订阅已更新")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    // MARK: - 分流控制
+
+    func shuntSetTarget(rule: ShuntRule, nodeID: String, nodeName: String, using client: APIClient) async {
+        busyMessage = "正在修改规则…"
+        defer { busyMessage = nil }
+        do {
+            try await client.shuntSetTarget(ruleID: rule.id, nodeID: nodeID)
+            await refreshShunt(using: client)
+            showToast("「\(rule.name)」→ \(nodeName)")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            await refreshShunt(using: client)
+        }
+    }
+
+    func shuntToggle(rule: ShuntRule, enabled: Bool, using client: APIClient) async {
+        do {
+            try await client.shuntToggle(ruleID: rule.id, enabled: enabled)
+            await refreshShunt(using: client)
+            showToast("「\(rule.name)」已\(enabled ? "启用" : "停用")")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            await refreshShunt(using: client)
+        }
+    }
+
+    func shuntSetFallback(nodeID: String, nodeName: String, using client: APIClient) async {
+        busyMessage = "正在修改兜底节点…"
+        defer { busyMessage = nil }
+        do {
+            try await client.shuntSetFallback(nodeID: nodeID)
+            await refreshShunt(using: client)
+            await refreshHome(using: client)
+            showToast("兜底节点 → \(nodeName)")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+            await refreshShunt(using: client)
+        }
+    }
+}
