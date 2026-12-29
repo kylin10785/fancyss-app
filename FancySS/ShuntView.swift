@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 分流页 v1.5.1：照 fancyss 插件「高级分流」双栏版式重做。
+/// 分流页 v1.6.0：强制深色辉光风（照 GPT 渲染图），照 fancyss 插件「高级分流」双栏版式重做。
 /// 左匹配规则、右出站、中间彩色虚线连接（两边方块收窄、字体小一号，
 /// 虚线尽量长），左侧一条竖虚线总线串起全部规则。
 /// 手机画面小做减法：去掉顶部状态卡 / 流量条 / 分流检测 / DNS 区，
@@ -15,7 +15,6 @@ struct ShuntView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var vm: AppViewModel
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var editingRule: ShuntRule?
     @State private var addingRule = false
     @State private var ruleToDelete: ShuntRule?
@@ -40,7 +39,12 @@ struct ShuntView: View {
                               uniquingKeysWith: { first, _ in first })
         return ids.compactMap { byID[$0] }
     }
-    private var isDark: Bool { colorScheme == .dark }
+    /// 分流页强制深色辉光风（照 GPT 渲染图），不受外观模式影响：
+    /// 浅色模式下也不再是白底浅玻璃。其他页不动。
+    private var isDark: Bool { true }
+    private var ink: Color { Color.white.opacity(0.94) }
+    private var sub: Color { Color(red: 0.58, green: 0.74, blue: 0.70) }
+    private var darkCard: Color { Color(red: 0.03, green: 0.09, blue: 0.085) }
 
     /// 每条规则一条线色（插件同款：青/蓝/紫/金循环）
     private static let wireColors: [Color] = [
@@ -70,6 +74,10 @@ struct ShuntView: View {
             .scrollContentBackground(.hidden)
             .background(pageBackground.ignoresSafeArea())
             .navigationTitle("高级分流")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(Color(red: 0.02, green: 0.07, blue: 0.065),
+                               for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -166,16 +174,20 @@ struct ShuntView: View {
         }
     }
 
-    /// 深色：近黑青底 + 顶部青色辉光；浅色：浅灰青底
+    /// 近黑青底 + 顶部青色径向辉光（GPT 渲染图同款），强制深色
     private var pageBackground: some View {
         ZStack {
-            Color.fancyBackground
-            if isDark {
-                RadialGradient(
-                    colors: [Color.fancyAccent.opacity(0.16), .clear],
-                    center: .top, startRadius: 0, endRadius: 420
-                )
-            }
+            LinearGradient(
+                colors: [Color(red: 0.02, green: 0.08, blue: 0.075),
+                         Color(red: 0.01, green: 0.04, blue: 0.04)],
+                startPoint: .top, endPoint: .bottom)
+            RadialGradient(
+                colors: [Color.fancyAccent.opacity(0.30), .clear],
+                center: .top, startRadius: 0, endRadius: 460)
+            RadialGradient(
+                colors: [Color(red: 0.35, green: 0.45, blue: 1.0).opacity(0.10),
+                         .clear],
+                center: .bottomTrailing, startRadius: 0, endRadius: 420)
         }
     }
 
@@ -190,17 +202,19 @@ struct ShuntView: View {
                     ProgressView().controlSize(.small)
                     Text(restart ? "正在重启插件…" : "正在热重载…")
                         .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ink)
                     ApplyElapsedText(start: vm.applyStartedAt)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sub)
                     Spacer(minLength: 0)
                 case .restarting:
                     ProgressView().controlSize(.small)
                     Text("正在重启插件…")
                         .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ink)
                     ApplyElapsedText(start: vm.applyStartedAt)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sub)
                     Spacer(minLength: 0)
                 case .succeeded(let message):
                     Image(systemName: "checkmark.circle.fill")
@@ -210,13 +224,14 @@ struct ShuntView: View {
                         .transition(.scale.combined(with: .opacity))
                     Text(message)
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ink)
                     Spacer(minLength: 0)
                 case .idle:
                     Button("放弃") {
                         withAnimation { vm.discardDraft() }
                     }
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sub)
                     .buttonStyle(.plain)
                     Spacer(minLength: 0)
                     Button {
@@ -238,8 +253,8 @@ struct ShuntView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .glassCard(cornerRadius: 20,
-                       tint: Color.fancyAccent.opacity(isDark ? 0.14 : 0.10),
-                       fallback: Color.fancyCard)
+                       tint: Color(red: 0.02, green: 0.10, blue: 0.09).opacity(0.88),
+                       fallback: darkCard)
             .shadow(color: Color.fancyAccent.opacity(isDark ? 0.35 : 0.15),
                     radius: 14, y: 4)
             .padding(.horizontal, 16)
@@ -292,7 +307,8 @@ struct ShuntView: View {
                         .font(.footnote)
                         .foregroundStyle(Color.fancyAccent)
                     Text(group.name)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(ink)
                         .lineLimit(1)
                     if !group.matchLabel.isEmpty {
                         pill(group.matchLabel, color: .orange)
@@ -305,11 +321,11 @@ struct ShuntView: View {
                          : (group.modeLabel.isEmpty ? "\(group.memberCount) 台设备"
                             : group.modeLabel))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sub)
                         .lineLimit(1)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sub)
                 }
                 .contentShape(Rectangle())
             }
@@ -327,7 +343,7 @@ struct ShuntView: View {
                         Spacer(minLength: 8)
                         Text(member.detailText)
                             .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(sub)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -361,11 +377,14 @@ struct ShuntView: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
         .glassCard(cornerRadius: 12,
-                   tint: Color.fancyAccent.opacity(isDark ? 0.08 : 0.05),
-                   fallback: Color.fancyCard)
+                   tint: Color(red: 0.02, green: 0.08, blue: 0.075).opacity(0.85),
+                   fallback: darkCard)
+        .overlay(RoundedRectangle(cornerRadius: 12)
+            .stroke(Color.fancyAccent.opacity(0.28), lineWidth: 1))
+        .shadow(color: Color.fancyAccent.opacity(0.18), radius: 8)
         .opacity(group.enabled ? 1 : 0.6)
     }
 
@@ -381,7 +400,7 @@ struct ShuntView: View {
                 if !vm.isLoading {
                     Text("暂无规则，点下方「添加规则」新建一条")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sub)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 16)
                         .plainRow()
@@ -400,13 +419,16 @@ struct ShuntView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.fancyAccent)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 42)
+                    .frame(height: 38)
                     .contentShape(RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
             .glassCard(cornerRadius: 12,
-                       tint: Color.fancyAccent.opacity(isDark ? 0.16 : 0.12),
-                       fallback: Color.fancyAccent.opacity(0.15))
+                       tint: Color(red: 0.0, green: 0.30, blue: 0.26).opacity(0.85),
+                       fallback: darkCard)
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.fancyAccent.opacity(0.40), lineWidth: 1))
+            .shadow(color: Color.fancyAccent.opacity(0.25), radius: 8)
             .disabled(vm.isDraftBusy || vm.shunt == nil)
             .plainRow()
         } header: {
@@ -449,25 +471,28 @@ struct ShuntView: View {
         }
         .font(.caption2.weight(.medium))
         .foregroundStyle(highlighted || checked == true
-                         ? Color.fancyAccent : Color.secondary)
+                         ? Color.fancyAccent : sub)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .glassCapsule(tint: Color.fancyAccent.opacity(
-            highlighted || checked == true ? (isDark ? 0.18 : 0.14) : 0.05))
+        .glassCapsule(tint: highlighted || checked == true
+                      ? Color(red: 0.0, green: 0.32, blue: 0.28).opacity(0.9) : darkCard.opacity(0.9))
+        .overlay(Capsule().stroke(
+            Color.fancyAccent.opacity(highlighted || checked == true ? 0.45 : 0.18),
+            lineWidth: 1))
         .fixedSize(horizontal: true, vertical: false)
     }
 
     private var columnHeaders: some View {
         HStack(spacing: 0) {
             Text("Xray 匹配规则")
-                .frame(width: 118, alignment: .leading)
+                .frame(width: 112, alignment: .leading)
                 .padding(.leading, 18)
             Spacer(minLength: 0)
             Text("Xray 出站")
-                .frame(width: 136, alignment: .trailing)
+                .frame(width: 142, alignment: .trailing)
         }
         .font(.caption2)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(sub)
         .padding(.top, 2)
     }
 
@@ -475,8 +500,8 @@ struct ShuntView: View {
     // 照 fancyss FlowBoard：右列按 outbound_order 排（本地存展示顺序），
     // 线连规则右缘→其出站左缘，颜色按出站；两边都能拖，线实时跟随。
 
-    private static let rowH: CGFloat = 58
-    private static let boxH: CGFloat = 52
+    private static let rowH: CGFloat = 56
+    private static let boxH: CGFloat = 50
 
     private struct Outbound: Identifiable {
         let key: String
@@ -540,8 +565,8 @@ struct ShuntView: View {
         let height = CGFloat(max(leftCount, rightCount)) * Self.rowH
         return GeometryReader { geo in
             let leftX: CGFloat = 18
-            let leftW: CGFloat = 118
-            let rightW: CGFloat = 136
+            let leftW: CGFloat = 112
+            let rightW: CGFloat = 142
             let rightX = geo.size.width - rightW
             ZStack(alignment: .topLeading) {
                 wireCanvas(leftX: leftX + leftW, rightX: rightX, height: height)
@@ -573,30 +598,22 @@ struct ShuntView: View {
                     outboundBox(target: outbound.target,
                                 color: outboundColor(outbound, index: index),
                                 badge: outbound.isDefault ? "兜底" : nil,
-                                dimmed: false)
+                                dimmed: false,
+                                onBadgeTap: outbound.isDefault ? {
+                                    if !vm.isDraftBusy {
+                                        showFallbackPicker = true
+                                    }
+                                } : nil,
+                                onGripDrag: { dy, ended in
+                                    dragOutbound(key: outbound.key,
+                                                 dy: dy, ended: ended)
+                                })
                         .frame(width: rightW)
-                        // 点兜底盒选节点用 simultaneous tap：普通
-                        // onTapGesture 会和长按拖拽竞争、把长按吞掉
-                        // （左盒无 tap 所以能拖，右盒拖不动的根源）。
-                        // 长按拖动后 tap 不触发；再以 dragOutboundKey
-                        // 兜底防误触。
-                        .simultaneousGesture(TapGesture().onEnded {
-                            if outbound.isDefault, !vm.isDraftBusy,
-                               dragOutboundKey == nil {
-                                showFallbackPicker = true
-                            }
-                        })
+                        // 整盒不挂 tap：tap 与长按拖拽竞争会吞长按/
+                        // 拖完误触选节点。选兜底节点改点「兜底」徽标。
                         .highPriorityGesture(longPressDrag { dy, ended in
                             dragOutbound(key: outbound.key, dy: dy, ended: ended)
                         })
-                        // 手柄 overlay 放在手势之后挂，保证手柄自己的
-                        // 高优先级 DragGesture 不被盒身长按手势盖住
-                        .overlay(alignment: .bottomLeading) {
-                            grip(height: 16) { dy, ended in
-                                dragOutbound(key: outbound.key, dy: dy, ended: ended)
-                            }
-                            .offset(x: 2, y: -2)
-                        }
                         .offset(x: rightX,
                                 y: CGFloat(index) * Self.rowH
                                     + (dragging ? dragOutboundOffset : 0))
@@ -607,6 +624,15 @@ struct ShuntView: View {
             }
         }
         .frame(height: height)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 14)
+                .fill(Color.white.opacity(0.025))
+                .overlay(RoundedRectangle(cornerRadius: 14)
+                    .stroke(Color.fancyAccent.opacity(0.20), lineWidth: 1))
+        )
+        .shadow(color: Color.fancyAccent.opacity(0.12), radius: 10)
         .animation(.spring(response: 0.3, dampingFraction: 0.85),
                    value: previewRuleIDs)
         .animation(.spring(response: 0.3, dampingFraction: 0.85),
@@ -619,8 +645,8 @@ struct ShuntView: View {
                       onDrag: @escaping (CGFloat, Bool) -> Void) -> some View {
         Image(systemName: "line.3.horizontal")
             .font(.caption2)
-            .foregroundStyle(.secondary)
-            .frame(width: 24, height: max(height, 20))
+            .foregroundStyle(sub)
+            .frame(width: 20, height: max(height, 20))
             .contentShape(Rectangle())
             .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
@@ -656,7 +682,6 @@ struct ShuntView: View {
             previewRuleIDs = vm.displayRules.map(\.id)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
-        dragRuleOffset = dy
         // 按位移算目标位，预览让位
         guard var ids = previewRuleIDs,
               let from = ids.firstIndex(of: id) else { return }
@@ -667,9 +692,10 @@ struct ShuntView: View {
             ids.remove(at: from)
             ids.insert(id, at: target)
             previewRuleIDs = ids
-            // 位移扣除已让位行高，方块不跳
-            dragRuleOffset = dy - CGFloat(target - base) * Self.rowH
         }
+        // 每帧都扣除已让位行高：只在换位那帧扣、下一帧 offset 被
+        // 原始 dy 覆盖，方块就会跳一整行（右侧乱跳的根源）
+        dragRuleOffset = dy - CGFloat(target - base) * Self.rowH
         if ended {
             let order = rules
             dragRuleID = nil
@@ -690,7 +716,6 @@ struct ShuntView: View {
             dragOutboundBase = outbounds.firstIndex(where: { $0.key == key }) ?? 0
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         }
-        dragOutboundOffset = dy
         guard var keys = previewOutboundKeys,
               let from = keys.firstIndex(of: key) else { return }
         let base = dragOutboundBase
@@ -700,8 +725,9 @@ struct ShuntView: View {
             keys.remove(at: from)
             keys.insert(key, at: target)
             previewOutboundKeys = keys
-            dragOutboundOffset = dy - CGFloat(target - base) * Self.rowH
         }
+        // 每帧扣除已让位行高，否则换位后下一帧跳一整行
+        dragOutboundOffset = dy - CGFloat(target - base) * Self.rowH
         if ended {
             outboundOrder = previewOutboundKeys ?? outboundOrder
             UserDefaults.standard.set(outboundOrder, forKey: "shuntOutboundOrder")
@@ -726,7 +752,9 @@ struct ShuntView: View {
                 path.addCurve(to: to,
                               control1: CGPoint(x: from.x + bend, y: from.y),
                               control2: CGPoint(x: to.x - bend, y: to.y))
-                ctx.stroke(path, with: .color(color.opacity(0.85)),
+                ctx.stroke(path, with: .color(color.opacity(0.28)),
+                           style: StrokeStyle(lineWidth: 4.5, dash: [4, 3]))
+                ctx.stroke(path, with: .color(color.opacity(0.95)),
                            style: StrokeStyle(lineWidth: 1.6, dash: [4, 3]))
                 for point in [from, to] {
                     ctx.fill(Path(ellipseIn: CGRect(x: point.x - 2.5,
@@ -796,9 +824,12 @@ struct ShuntView: View {
         .frame(height: Self.boxH, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(color.opacity(0.55),
-                              style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .fill(color.opacity(0.07))
+                .overlay(RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(color.opacity(0.65),
+                                  style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         )
+        .shadow(color: color.opacity(0.30), radius: 6)
     }
 
     /// 左盒：序号 + 规则名 + 复制/暂停/删除小图标，点盒进编辑
@@ -815,8 +846,8 @@ struct ShuntView: View {
                         .background(color.opacity(0.18),
                                     in: RoundedRectangle(cornerRadius: 4))
                     Text(rule.name)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
@@ -826,7 +857,7 @@ struct ShuntView: View {
             .buttonStyle(.plain)
             .disabled(vm.isDraftBusy)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 5) {
                 if rule.isLocalNew {
                     pill("未保存", color: .orange)
                 }
@@ -846,24 +877,24 @@ struct ShuntView: View {
             }
             .disabled(vm.isDraftBusy)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
         .frame(height: Self.boxH)
         .glassCard(cornerRadius: 10,
-                   tint: color.opacity(isDark ? 0.12 : 0.08),
-                   fallback: Color.fancyCard)
+                   tint: Color(red: 0.02, green: 0.08, blue: 0.075).opacity(0.85),
+                   fallback: darkCard)
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(color.opacity(isDark ? 0.45 : 0.35), lineWidth: 1)
+                .stroke(color.opacity(0.60), lineWidth: 1)
         )
-        .shadow(color: color.opacity(isDark ? 0.30 : 0.10), radius: 6)
+        .shadow(color: color.opacity(0.40), radius: 7)
     }
 
     private func opButton(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(sub)
                 .frame(width: 20, height: 16)
                 .contentShape(Rectangle())
         }
@@ -872,7 +903,9 @@ struct ShuntView: View {
 
     /// 右盒：出站名（可两行全显不省略）+ 流量/延迟一行
     private func outboundBox(target: ShuntTarget?, color: Color,
-                             badge: String?, dimmed: Bool) -> some View {
+                             badge: String?, dimmed: Bool,
+                             onBadgeTap: (() -> Void)? = nil,
+                             onGripDrag: ((CGFloat, Bool) -> Void)? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .top, spacing: 4) {
                 Circle()
@@ -881,28 +914,39 @@ struct ShuntView: View {
                     .padding(.top, 4)
                     .shadow(color: color.opacity(isDark ? 0.9 : 0.4), radius: 3)
                 Text(target?.displayName ?? "—")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ink)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
+                // 手柄内嵌流量行（原 overlay 压住流量文字导致截断）
+                if let onGripDrag {
+                    grip(height: 14, onDrag: onGripDrag)
+                        .frame(width: 16)
+                }
                 if let target, target.uplink != nil || target.downlink != nil {
                     Text("↑\(formatBytesCompact(target.uplink)) ↓\(formatBytesCompact(target.downlink))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(sub)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .layoutPriority(1)
                 }
                 Spacer(minLength: 0)
                 if let badge {
-                    Text(badge)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(color)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(color.opacity(0.16), in: Capsule())
-                        .fixedSize()
+                    Button { onBadgeTap?() } label: {
+                        Text(badge)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(color)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(color.opacity(0.16), in: Capsule())
+                            .fixedSize()
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(onBadgeTap == nil)
                 } else if let ms = target?.latencyMs {
                     Text("\(ms)ms")
                         .font(.caption2.weight(.medium).monospacedDigit())
@@ -913,19 +957,18 @@ struct ShuntView: View {
                         .fixedSize()
                 }
             }
-            .padding(.leading, 10)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .frame(height: Self.boxH, alignment: .leading)
         .glassCard(cornerRadius: 10,
-                   tint: color.opacity(isDark ? 0.12 : 0.08),
-                   fallback: Color.fancyCard)
+                   tint: Color(red: 0.02, green: 0.08, blue: 0.075).opacity(0.85),
+                   fallback: darkCard)
         .overlay(
             RoundedRectangle(cornerRadius: 10)
-                .stroke(color.opacity(isDark ? 0.45 : 0.35), lineWidth: 1)
+                .stroke(color.opacity(0.60), lineWidth: 1)
         )
-        .shadow(color: color.opacity(isDark ? 0.30 : 0.10), radius: 6)
+        .shadow(color: color.opacity(0.40), radius: 7)
         // 整盒命中：右盒没有按钮，文字外的空白区默认不接收触摸，
         // 长按落在空白处直接穿透失效（左盒有按钮所以没事）
         .contentShape(Rectangle())
@@ -942,7 +985,7 @@ struct ShuntView: View {
                         radius: 4)
             Text(title)
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(ink)
             if let badge {
                 pill(badge, color: .fancyAccent)
             }
