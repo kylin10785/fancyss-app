@@ -17,6 +17,18 @@ final class AppViewModel: ObservableObject {
 
     private var toastTask: Task<Void, Never>?
 
+    /// 本地测速结果缓存：切 Tab / 刷新节点列表时保留，不被接口旧值覆盖
+    private var latencyCache: [String: Int] = [:]
+
+    private func mergeLatency(_ fetched: [Node]) -> [Node] {
+        fetched.map { node in
+            if let cached = latencyCache[node.id] {
+                return Node(id: node.id, name: node.name, latencyMs: cached, current: node.current)
+            }
+            return node
+        }
+    }
+
     func showToast(_ message: String, isError: Bool = false) {
         toast = message
         toastIsError = isError
@@ -36,7 +48,7 @@ final class AppViewModel: ObservableObject {
             async let s = client.status()
             async let n = client.nodes()
             status = try await s
-            nodes = try await n
+            nodes = mergeLatency(try await n)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -49,7 +61,7 @@ final class AppViewModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            nodes = try await client.nodes()
+            nodes = mergeLatency(try await client.nodes())
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -63,7 +75,7 @@ final class AppViewModel: ObservableObject {
             async let sh = client.shunt()
             async let n = client.nodes()
             shunt = try await sh
-            nodes = try await n
+            nodes = mergeLatency(try await n)
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -116,6 +128,9 @@ final class AppViewModel: ObservableObject {
         defer { busyMessage = nil }
         do {
             let resp = try await client.ping(id: node.id)
+            if let ms = resp.latencyMs {
+                latencyCache[node.id] = ms
+            }
             if let ms = resp.latencyMs,
                let idx = nodes.firstIndex(where: { $0.id == node.id }) {
                 let old = nodes[idx]
@@ -136,7 +151,10 @@ final class AppViewModel: ObservableObject {
         do {
             let resp = try await client.pingAll()
             if let updated = resp.nodes, !updated.isEmpty {
-                nodes = updated
+                for node in updated {
+                    if let ms = node.latencyMs { latencyCache[node.id] = ms }
+                }
+                nodes = mergeLatency(updated)
             } else {
                 await refreshNodes(using: client)
             }
