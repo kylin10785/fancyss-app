@@ -1,15 +1,13 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
-/// 分流页 v1.4.4：照 fancyss 插件「高级分流」双栏版式重做。
+/// 分流页 v1.5.0：照 fancyss 插件「高级分流」双栏版式重做。
 /// 左匹配规则、右出站、中间彩色虚线连接（两边方块收窄、字体小一号，
 /// 虚线尽量长），左侧一条竖虚线总线串起全部规则。
 /// 手机画面小做减法：去掉顶部状态卡 / 流量条 / 分流检测 / DNS 区，
-/// 拖拽排序走系统 onDrag/onDrop（禁用 List onMove 的整行快照，
-/// 自定义 sequenced 手势在 List 内会被滚动/按钮吞掉已弃用）：
-/// 长按规则盒系统抬起预览（只渲染规则盒），dropEntered 实时让位，
-/// 松手写入草稿，取消拖拽自动还原；
+/// 画布双栏照插件 FlowBoard：左规则、右去重出站各一列独立排，
+/// 虚线连规则→其出站（顺序不一致斜叉），两边手柄拖动线实时跟随，
+/// 规则换序入草稿，出站换序只改展示顺序；
 /// 只留设备分流条 → 剩余主机 gate → 规则↔出站 → 兜底 → 添加规则。
 /// 卡片/按钮走液态玻璃（Glass.swift）：深色天选青辉光、浅色浅玻璃。
 /// 改动仍先进入待保存草稿，底部悬浮条一次批量提交。
@@ -18,18 +16,30 @@ struct ShuntView: View {
     @ObservedObject var vm: AppViewModel
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var editMode: EditMode = .inactive
     @State private var editingRule: ShuntRule?
     @State private var addingRule = false
     @State private var ruleToDelete: ShuntRule?
     @State private var showFallbackPicker = false
     @State private var expandedDeviceGroups: Set<String> = []
-    // 系统拖拽排序（不用 List onMove：长按会抬起整行白底快照）
-    @State private var dragOrder: [ShuntRule]?
-    @State private var draggingID: String?
-    @State private var dropCommitted = false
+    // 画布双栏（照 fancyss FlowBoard）：左规则列可拖换序入草稿，
+    // 右出站列去重固定排、也可拖（只改展示顺序，存本地），
+    // 中间虚线连规则→其出站，顺序不一致时斜叉。
+    @State private var outboundOrder: [String] =
+        UserDefaults.standard.stringArray(forKey: "shuntOutboundOrder") ?? []
+    @State private var dragRuleID: String?
+    @State private var dragRuleOffset: CGFloat = 0
+    @State private var previewRuleIDs: [String]?
+    @State private var dragOutboundKey: String?
+    @State private var dragOutboundOffset: CGFloat = 0
+    @State private var previewOutboundKeys: [String]?
+    @State private var dragOutboundBase: Int = 0
 
-    private var rules: [ShuntRule] { dragOrder ?? vm.displayRules }
+    private var rules: [ShuntRule] {
+        guard let ids = previewRuleIDs else { return vm.displayRules }
+        let byID = Dictionary(vm.displayRules.map { ($0.id, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { byID[$0] }
+    }
     private var isDark: Bool { colorScheme == .dark }
 
     /// 每条规则一条线色（插件同款：青/蓝/紫/金循环）
@@ -58,17 +68,8 @@ struct ShuntView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(pageBackground.ignoresSafeArea())
-            .environment(\.editMode, $editMode)
             .navigationTitle("高级分流")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(editMode.isEditing ? "完成" : "排序") {
-                        withAnimation {
-                            editMode = editMode.isEditing ? .inactive : .active
-                        }
-                    }
-                    .disabled(rules.count < 2)
-                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         addingRule = true
@@ -90,6 +91,15 @@ struct ShuntView: View {
                        value: vm.draftChangeCount)
             .animation(.spring(response: 0.35, dampingFraction: 0.85),
                        value: vm.applyPhase)
+            .onChange(of: vm.applyPhase) { _, phase in
+                if case .succeeded = phase {
+                    // 应用后右列按新规则顺序重排，线回水平
+                    outboundOrder = Self.dedupKeys(vm.displayRules,
+                                                   fallback: vm.displayFallback)
+                    UserDefaults.standard.set(outboundOrder,
+                                              forKey: "shuntOutboundOrder")
+                }
+            }
             .refreshable { await vm.refreshShunt(using: settings.client) }
             .task { await vm.refreshShunt(using: settings.client) }
             .sheet(item: $editingRule) { rule in
@@ -378,42 +388,8 @@ struct ShuntView: View {
             } else {
                 columnHeaders
                     .plainRow()
-                ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
-                    ruleWireRow(index: index, rule: rule, isLast: false)
-                        .plainRow()
-                        .onDrop(of: [.text], delegate: dropDelegate(over: rule))
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                ruleToDelete = rule
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                            .disabled(vm.isDraftBusy)
-                            Button {
-                                withAnimation { vm.draftCopyRule(rule) }
-                            } label: {
-                                Label("复制", systemImage: "doc.on.doc")
-                            }
-                            .tint(.fancyAccent)
-                            .disabled(vm.isDraftBusy)
-                        }
-                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                            Button {
-                                withAnimation {
-                                    vm.draftToggle(rule: rule, enabled: !rule.enabled)
-                                }
-                            } label: {
-                                Label(rule.enabled ? "暂停" : "启用",
-                                      systemImage: rule.enabled ? "pause.circle" : "play.circle")
-                            }
-                            .tint(.orange)
-                            .disabled(vm.isDraftBusy)
-                        }
-                }
-                .moveDisabled(true)
-                fallbackWireRow
+                board
                     .plainRow()
-                    .onDrop(of: [.text], delegate: dropDelegate(over: nil))
             }
 
             Button {
@@ -494,156 +470,311 @@ struct ShuntView: View {
         .padding(.top, 2)
     }
 
-    // MARK: - 双栏行：左规则盒 — 彩色虚线 — 右出站盒，左侧竖虚线总线
+    // MARK: - 画布双栏：左规则 / 右出站（去重）/ 中间斜虚线
+    // 照 fancyss FlowBoard：右列按 outbound_order 排（本地存展示顺序），
+    // 线连规则右缘→其出站左缘，颜色按出站；两边都能拖，线实时跟随。
 
-    private func ruleWireRow(index: Int, rule: ShuntRule, isLast: Bool) -> some View {
-        let color = rule.enabled ? wireColor(index) : Color.gray
-        let isDragging = draggingID == rule.id
-        return HStack(spacing: 0) {
-            busColumn(color: color, isLast: isLast)
-            // 被拖的规则盒原位留虚线占位（盒本体不卸载，免得系统
-            // 拖拽源视图身份变化把拖拽取消），系统预览跟随手指
-            ruleBox(index: index, rule: rule, color: color)
-                .opacity(isDragging ? 0 : 1)
-                .overlay {
-                    if isDragging {
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(color.opacity(0.5),
-                                          style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    }
-                }
-            .frame(width: 118)
-            .contentShape(Rectangle())
-            .onDrag {
-                guard rules.count > 1, !vm.isDraftBusy else {
-                    return NSItemProvider()
-                }
-                draggingID = rule.id
-                dragOrder = rules
-                dropCommitted = false
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                return NSItemProvider(object: rule.id as NSString)
-            } preview: {
-                // 系统预览只渲染规则方块，不带虚线/出站/整行白底
-                ruleBox(index: index, rule: rule, color: color)
-                    .frame(width: 118)
-                    .shadow(color: color.opacity(0.45), radius: 10, y: 4)
-                    .onDisappear { scheduleDragCleanup() }
-            }
-            wire(color: color)
-            outboundBox(target: rule.target, color: color,
-                        badge: nil, dimmed: !rule.enabled)
-                .frame(width: 136)
-        }
-        .opacity(rule.enabled ? 1 : 0.55)
+    private static let rowH: CGFloat = 58
+    private static let boxH: CGFloat = 52
+
+    private struct Outbound: Identifiable {
+        let key: String
+        let target: ShuntTarget?
+        let isDefault: Bool
+        var id: String { key }
     }
 
-    // MARK: - 系统拖拽排序（只抬规则方块）
+    private static func dedupKeys(_ rules: [ShuntRule],
+                                  fallback: ShuntTarget?) -> [String] {
+        var seen: [String] = []
+        for rule in rules where !seen.contains(rule.target.id) {
+            seen.append(rule.target.id)
+        }
+        if let fallback, !seen.contains(fallback.id) {
+            seen.append(fallback.id)
+        }
+        return seen
+    }
 
-    private func dropDelegate(over item: ShuntRule?) -> RuleDropDelegate {
-        RuleDropDelegate(
-            item: item,
-            dragOrder: $dragOrder,
-            draggingID: $draggingID,
-            dropCommitted: $dropCommitted
-        ) { order in
+    /// 右列出站：已存顺序优先，新出站按规则出现序补尾，兜底在列内标徽标
+    private var outbounds: [Outbound] {
+        var byKey: [String: ShuntTarget] = [:]
+        for rule in vm.displayRules where byKey[rule.target.id] == nil {
+            byKey[rule.target.id] = rule.target
+        }
+        if let fb = vm.displayFallback { byKey[fb.id] = fb }
+        let natural = Self.dedupKeys(vm.displayRules, fallback: vm.displayFallback)
+        var keys = (previewOutboundKeys ?? outboundOrder).filter { byKey[$0] != nil }
+        for key in natural where !keys.contains(key) { keys.append(key) }
+        return keys.map {
+            Outbound(key: $0, target: byKey[$0],
+                     isDefault: $0 == vm.displayFallback?.id)
+        }
+    }
+
+    /// 颜色按出站（插件同款：直连绿/屏蔽红/虚拟紫/节点色板循环）
+    private func outboundColor(_ outbound: Outbound, index: Int) -> Color {
+        switch outbound.key {
+        case "direct": return Color(red: 0.20, green: 0.83, blue: 0.60)
+        case "block": return Color(red: 0.98, green: 0.45, blue: 0.53)
+        default:
+            if outbound.key.hasPrefix("group:") {
+                return Color(red: 0.65, green: 0.55, blue: 0.98)
+            }
+            return wireColor(index)
+        }
+    }
+
+    private func color(forRule rule: ShuntRule) -> Color {
+        let list = outbounds
+        if let idx = list.firstIndex(where: { $0.key == rule.target.id }) {
+            return outboundColor(list[idx], index: idx)
+        }
+        return .gray
+    }
+
+    private var board: some View {
+        let leftCount = rules.count + 1 // + 剩余流量
+        let rightCount = max(outbounds.count, 1)
+        let height = CGFloat(max(leftCount, rightCount)) * Self.rowH
+        return GeometryReader { geo in
+            let leftX: CGFloat = 18
+            let leftW: CGFloat = 118
+            let rightW: CGFloat = 136
+            let rightX = geo.size.width - rightW
+            ZStack(alignment: .topLeading) {
+                wireCanvas(leftX: leftX + leftW, rightX: rightX, height: height)
+                busLine(height: height)
+                // 左列规则
+                ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
+                    let dragging = dragRuleID == rule.id
+                    ruleBox(index: index, rule: rule, color: color(forRule: rule))
+                        .frame(width: leftW)
+                        .offset(x: leftX,
+                                y: CGFloat(index) * Self.rowH
+                                    + (dragging ? dragRuleOffset : 0))
+                        .zIndex(dragging ? 3 : 1)
+                        .shadow(color: dragging ? Color.black.opacity(0.18) : .clear,
+                                radius: 8, y: 3)
+                        .contextMenu {
+                            Button("编辑", systemImage: "pencil") { editingRule = rule }
+                            Button("复制", systemImage: "doc.on.doc") {
+                                withAnimation { vm.draftCopyRule(rule) }
+                            }
+                            Button(rule.enabled ? "暂停" : "启用",
+                                   systemImage: rule.enabled ? "pause" : "play") {
+                                withAnimation {
+                                    vm.draftToggle(rule: rule, enabled: !rule.enabled)
+                                }
+                            }
+                            Button("删除", systemImage: "trash", role: .destructive) {
+                                ruleToDelete = rule
+                            }
+                        }
+                }
+                // 左列兜底（固定最下）
+                fallbackLeftBox
+                    .frame(width: leftW)
+                    .offset(x: leftX, y: CGFloat(rules.count) * Self.rowH)
+                // 右列出站
+                ForEach(Array(outbounds.enumerated()), id: \.element.id) { index, outbound in
+                    let dragging = dragOutboundKey == outbound.key
+                    outboundBox(target: outbound.target,
+                                color: outboundColor(outbound, index: index),
+                                badge: outbound.isDefault ? "兜底" : nil,
+                                dimmed: false)
+                        .frame(width: rightW)
+                        .overlay(alignment: .leading) {
+                            grip { dy, ended in
+                                dragOutbound(key: outbound.key, dy: dy, ended: ended)
+                            }
+                            .offset(x: -2)
+                        }
+                        .onTapGesture {
+                            if outbound.isDefault, !vm.isDraftBusy {
+                                showFallbackPicker = true
+                            }
+                        }
+                        .offset(x: rightX,
+                                y: CGFloat(index) * Self.rowH
+                                    + (dragging ? dragOutboundOffset : 0))
+                        .zIndex(dragging ? 3 : 1)
+                        .shadow(color: dragging ? Color.black.opacity(0.18) : .clear,
+                                radius: 8, y: 3)
+                }
+            }
+        }
+        .frame(height: height)
+        .animation(.spring(response: 0.3, dampingFraction: 0.85),
+                   value: previewRuleIDs)
+        .animation(.spring(response: 0.3, dampingFraction: 0.85),
+                   value: previewOutboundKeys)
+    }
+
+    /// 拖动手柄（插件 ⋮⋮ 同款）：按住拖，只抬方块，线跟随
+    private func grip(height: CGFloat = ShuntView.boxH,
+                      onDrag: @escaping (CGFloat, Bool) -> Void) -> some View {
+        Image(systemName: "line.3.horizontal")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(width: 16, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { onDrag($0.translation.height, false) }
+                    .onEnded { onDrag($0.translation.height, true) }
+            )
+    }
+
+    private func dragRule(id: String, dy: CGFloat, ended: Bool) {
+        guard rules.count > 1, !vm.isDraftBusy else { return }
+        if dragRuleID == nil {
+            dragRuleID = id
+            previewRuleIDs = vm.displayRules.map(\.id)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+        dragRuleOffset = dy
+        // 按位移算目标位，预览让位
+        guard var ids = previewRuleIDs,
+              let from = ids.firstIndex(of: id) else { return }
+        let base = vm.displayRules.firstIndex(where: { $0.id == id }) ?? from
+        let target = min(max(base + Int((dy / Self.rowH).rounded()), 0),
+                         ids.count - 1)
+        if target != from {
+            ids.remove(at: from)
+            ids.insert(id, at: target)
+            previewRuleIDs = ids
+            // 位移扣除已让位行高，方块不跳
+            dragRuleOffset = dy - CGFloat(target - base) * Self.rowH
+        }
+        if ended {
+            let order = rules
+            dragRuleID = nil
+            dragRuleOffset = 0
+            previewRuleIDs = nil
             if order.map(\.id) != vm.displayRules.map(\.id) {
                 vm.draftReorderRules(order)
             }
         }
     }
 
-    /// 取消拖拽（松手在无效区）时 performDrop 不会调用，
-    /// 预览消失后若未提交则还原顺序，避免预览序残留
-    private func scheduleDragCleanup() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            if !dropCommitted, draggingID != nil {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    dragOrder = nil
-                    draggingID = nil
-                }
-            }
-            dropCommitted = false
+    private func dragOutbound(key: String, dy: CGFloat, ended: Bool) {
+        guard outbounds.count > 1 else { return }
+        if dragOutboundKey == nil {
+            dragOutboundKey = key
+            previewOutboundKeys = outbounds.map(\.key)
+            dragOutboundBase = outbounds.firstIndex(where: { $0.key == key }) ?? 0
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+        dragOutboundOffset = dy
+        guard var keys = previewOutboundKeys,
+              let from = keys.firstIndex(of: key) else { return }
+        let base = dragOutboundBase
+        let target = min(max(base + Int((dy / Self.rowH).rounded()), 0),
+                         keys.count - 1)
+        if target != from {
+            keys.remove(at: from)
+            keys.insert(key, at: target)
+            previewOutboundKeys = keys
+            dragOutboundOffset = dy - CGFloat(target - base) * Self.rowH
+        }
+        if ended {
+            outboundOrder = previewOutboundKeys ?? outboundOrder
+            UserDefaults.standard.set(outboundOrder, forKey: "shuntOutboundOrder")
+            dragOutboundKey = nil
+            dragOutboundOffset = 0
+            previewOutboundKeys = nil
         }
     }
 
-    private var fallbackWireRow: some View {
+    /// 中间虚线层：规则右缘中心 → 其出站左缘中心，斜线自然叉
+    private func wireCanvas(leftX: CGFloat, rightX: CGFloat,
+                            height: CGFloat) -> some View {
+        Canvas { ctx, _ in
+            let list = outbounds
+            func centerY(_ index: Int) -> CGFloat {
+                CGFloat(index) * Self.rowH + Self.boxH / 2
+            }
+            func draw(from: CGPoint, to: CGPoint, color: Color) {
+                var path = Path()
+                path.move(to: from)
+                let bend = max(24, (to.x - from.x) * 0.45)
+                path.addCurve(to: to,
+                              control1: CGPoint(x: from.x + bend, y: from.y),
+                              control2: CGPoint(x: to.x - bend, y: to.y))
+                ctx.stroke(path, with: .color(color.opacity(0.85)),
+                           style: StrokeStyle(lineWidth: 1.6, dash: [4, 3]))
+                for point in [from, to] {
+                    ctx.fill(Path(ellipseIn: CGRect(x: point.x - 2.5,
+                                                    y: point.y - 2.5,
+                                                    width: 5, height: 5)),
+                             with: .color(color))
+                }
+            }
+            for (index, rule) in rules.enumerated() {
+                guard let outIndex = list.firstIndex(
+                    where: { $0.key == rule.target.id }) else { continue }
+                let color = rule.enabled
+                    ? outboundColor(list[outIndex], index: outIndex) : Color.gray
+                let fromY = centerY(index)
+                    + (dragRuleID == rule.id ? dragRuleOffset : 0)
+                let toY = centerY(outIndex)
+                    + (dragOutboundKey == rule.target.id
+                       ? dragOutboundOffset : 0)
+                draw(from: CGPoint(x: leftX + 3, y: fromY),
+                     to: CGPoint(x: rightX - 3, y: toY), color: color)
+            }
+            // 剩余流量 → 兜底出站
+            if let fb = vm.displayFallback,
+               let outIndex = list.firstIndex(where: { $0.key == fb.id }) {
+                let color = Color(red: 1.00, green: 0.83, blue: 0.48)
+                let toY = centerY(outIndex)
+                    + (dragOutboundKey == fb.id ? dragOutboundOffset : 0)
+                draw(from: CGPoint(x: leftX + 3, y: centerY(rules.count)),
+                     to: CGPoint(x: rightX - 3, y: toY), color: color)
+            }
+        }
+        .frame(height: height)
+    }
+
+    /// 左侧竖虚线总线
+    private func busLine(height: CGFloat) -> some View {
+        Canvas { ctx, _ in
+            var path = Path()
+            path.move(to: CGPoint(x: 9, y: Self.boxH / 2))
+            path.addLine(to: CGPoint(x: 9,
+                                     y: CGFloat(rules.count) * Self.rowH
+                                        + Self.boxH / 2))
+            ctx.stroke(path,
+                       with: .color(Color.fancyAccent.opacity(0.45)),
+                       style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+            for index in 0...rules.count {
+                let y = CGFloat(index) * Self.rowH + Self.boxH / 2
+                ctx.fill(Path(ellipseIn: CGRect(x: 6, y: y - 3,
+                                                width: 6, height: 6)),
+                         with: .color(Color.fancyAccent))
+            }
+        }
+        .frame(height: height)
+    }
+
+    private var fallbackLeftBox: some View {
         let color = Color(red: 1.00, green: 0.83, blue: 0.48)
-        return HStack(spacing: 0) {
-            busColumn(color: color, isLast: true)
-            HStack(spacing: 5) {
-                Image(systemName: "shippingbox")
-                    .font(.caption2)
-                Text("剩余流量")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(color)
-            .padding(.horizontal, 8)
-            .frame(width: 118, height: 44, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(color.opacity(0.55),
-                                  style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            )
-            wire(color: color)
-            Button {
-                showFallbackPicker = true
-            } label: {
-                outboundBox(target: vm.displayFallback, color: color,
-                            badge: "兜底", dimmed: false)
-            }
-            .buttonStyle(.plain)
-            .disabled(vm.isDraftBusy || vm.shunt == nil)
-            .frame(width: 136)
+        return HStack(spacing: 5) {
+            Image(systemName: "shippingbox").font(.caption2)
+            Text("剩余流量")
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+            Spacer(minLength: 0)
         }
-        .opacity(editMode.isEditing ? 0.35 : 1)
-        .animation(.easeInOut(duration: 0.2), value: editMode.isEditing)
-    }
-
-    /// 左侧竖虚线总线：圆点对齐行中心，虚线上下贯通相邻行
-    private func busColumn(color: Color, isLast: Bool) -> some View {
-        ZStack {
-            VStack(spacing: 0) {
-                DashedLine(vertical: true)
-                    .stroke(Color.fancyAccent.opacity(0.45),
-                            style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
-                    .frame(width: 1.2)
-                    .frame(maxHeight: .infinity)
-                if isLast {
-                    Color.clear.frame(height: 22)
-                } else {
-                    DashedLine(vertical: true)
-                        .stroke(Color.fancyAccent.opacity(0.45),
-                                style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
-                        .frame(width: 1.2)
-                        .frame(maxHeight: .infinity)
-                }
-            }
-            Circle()
-                .fill(color)
-                .frame(width: 6, height: 6)
-                .shadow(color: color.opacity(isDark ? 0.9 : 0.4), radius: 4)
-        }
-        .frame(width: 18, height: 58)
-    }
-
-    /// 中间彩色虚线：两端圆点，尽量长（方块已收窄）
-    private func wire(color: Color) -> some View {
-        ZStack {
-            DashedLine(vertical: false)
-                .stroke(color.opacity(0.85),
-                        style: StrokeStyle(lineWidth: 1.6, dash: [4, 3]))
-                .frame(height: 1.6)
-                .shadow(color: color.opacity(isDark ? 0.8 : 0.3), radius: 3)
-            HStack {
-                Circle().fill(color).frame(width: 5, height: 5)
-                Spacer()
-                Circle().fill(color).frame(width: 5, height: 5)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 3)
+        .foregroundStyle(color)
+        .padding(.horizontal, 8)
+        .frame(height: Self.boxH, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(color.opacity(0.55),
+                              style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        )
     }
 
     /// 左盒：序号 + 规则名 + 复制/暂停/删除小图标，点盒进编辑
@@ -669,17 +800,15 @@ struct ShuntView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(editMode.isEditing || vm.isDraftBusy)
+            .disabled(vm.isDraftBusy)
 
             HStack(spacing: 10) {
                 if rule.isLocalNew {
                     pill("未保存", color: .orange)
                 }
                 Spacer(minLength: 0)
-                if editMode.isEditing {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                grip(height: 16) { dy, ended in
+                    dragRule(id: rule.id, dy: dy, ended: ended)
                 }
                 opButton("doc.on.doc") {
                     withAnimation { vm.draftCopyRule(rule) }
@@ -691,11 +820,11 @@ struct ShuntView: View {
                 }
                 opButton("trash") { ruleToDelete = rule }
             }
-            .disabled(vm.isDraftBusy || editMode.isEditing)
+            .disabled(vm.isDraftBusy)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
-        .frame(height: 52)
+        .frame(height: Self.boxH)
         .glassCard(cornerRadius: 10,
                    tint: color.opacity(isDark ? 0.12 : 0.08),
                    fallback: Color.fancyCard)
@@ -764,7 +893,7 @@ struct ShuntView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
-        .frame(minHeight: 52, alignment: .leading)
+        .frame(height: Self.boxH, alignment: .leading)
         .glassCard(cornerRadius: 10,
                    tint: color.opacity(isDark ? 0.12 : 0.08),
                    fallback: Color.fancyCard)
@@ -815,56 +944,6 @@ struct DashedLine: Shape {
             path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
         }
         return path
-    }
-}
-
-/// 规则拖拽落点：进入某行即实时让位，松手提交草稿。
-/// item 为 nil 表示兜底行（拖到最后）。
-struct RuleDropDelegate: DropDelegate {
-    let item: ShuntRule?
-    @Binding var dragOrder: [ShuntRule]?
-    @Binding var draggingID: String?
-    @Binding var dropCommitted: Bool
-    let onCommit: ([ShuntRule]) -> Void
-
-    func validateDrop(info: DropInfo) -> Bool {
-        draggingID != nil
-    }
-
-    func dropEntered(info: DropInfo) {
-        guard let draggingID, var order = dragOrder,
-              let from = order.firstIndex(where: { $0.id == draggingID })
-        else { return }
-        let target: Int
-        if let item {
-            guard item.id != draggingID,
-                  let to = order.firstIndex(where: { $0.id == item.id })
-            else { return }
-            target = to
-        } else {
-            target = order.count - 1
-        }
-        guard target != from else { return }
-        let moved = order.remove(at: from)
-        order.insert(moved, at: target)
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            dragOrder = order
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard let order = dragOrder else { return false }
-        dropCommitted = true
-        onCommit(order)
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            dragOrder = nil
-            draggingID = nil
-        }
-        return true
     }
 }
 
