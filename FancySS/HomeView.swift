@@ -99,7 +99,7 @@ struct HomeView: View {
             }
         }
         .padding(16)
-        .background(Color.fancyCard, in: RoundedRectangle(cornerRadius: 16))
+        .glassCard(cornerRadius: 16)
     }
 
     private func latencyPill(title: String, ms: Int?) -> some View {
@@ -136,7 +136,7 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
         }
         .padding(14)
-        .background(Color.fancyCard, in: RoundedRectangle(cornerRadius: 16))
+        .glassCard(cornerRadius: 16)
     }
 
     private var actionsCard: some View {
@@ -146,18 +146,17 @@ struct HomeView: View {
             } label: {
                 Label("重启插件", systemImage: "arrow.triangle.2.circlepath")
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.fancyCard, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.vertical, 8)
             }
             Button {
                 confirmSubscribe = true
             } label: {
                 Label("更新订阅", systemImage: "arrow.down.circle")
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.fancyCard, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.vertical, 8)
             }
         }
+        .glassButton()
         .disabled(vm.busyMessage != nil)
     }
 }
