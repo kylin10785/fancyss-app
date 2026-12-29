@@ -9,6 +9,14 @@ struct NodesView: View {
     /// 删除被引用（409）：展示引用列表，确认后强制删除
     @State private var deleteConflict: DeleteConflictState?
     @State private var deletingID: String?
+    /// 管理卡跳转目标：用 Button + navigationDestination，不用 List 里的
+    /// NavigationLink（系统 chevron 会被 List 放在自绘卡片外、卡宽也被压缩）
+    @State private var manageDestination: ManageDestination?
+
+    private enum ManageDestination: Hashable {
+        case subscriptions
+        case groups
+    }
 
     private struct DeleteConflictState: Identifiable {
         let node: Node
@@ -48,6 +56,14 @@ struct NodesView: View {
             }
             .refreshable { await vm.refreshNodes(using: settings.client) }
             .task { await vm.refreshNodes(using: settings.client) }
+            .navigationDestination(item: $manageDestination) { destination in
+                switch destination {
+                case .subscriptions:
+                    SubscriptionsView(settings: settings, vm: vm)
+                case .groups:
+                    GroupsView(settings: settings, vm: vm)
+                }
+            }
             .sheet(isPresented: $addingNode) {
                 AddNodeView(settings: settings, vm: vm)
             }
@@ -136,33 +152,32 @@ struct NodesView: View {
             }
             .buttonStyle(.plain)
             .cardRow()
-            NavigationLink {
-                SubscriptionsView(settings: settings, vm: vm)
+            Button {
+                manageDestination = .subscriptions
             } label: {
                 manageRow(icon: "arrow.down.circle.fill", title: "订阅管理",
                           subtitle: vm.subscriptions.isEmpty
                             ? "增删订阅、排除关键词、更新"
-                            : "\(vm.subscriptions.count) 个订阅",
-                          showChevron: false)
+                            : "\(vm.subscriptions.count) 个订阅")
             }
+            .buttonStyle(.plain)
             .cardRow()
-            NavigationLink {
-                GroupsView(settings: settings, vm: vm)
+            Button {
+                manageDestination = .groups
             } label: {
                 manageRow(icon: "square.stack.3d.up.fill", title: "虚拟节点",
                           subtitle: vm.groups.isEmpty
                             ? "策略组：自动容灾 / 最低延迟等"
-                            : "\(vm.groups.count) 个策略组",
-                          showChevron: false)
+                            : "\(vm.groups.count) 个策略组")
             }
+            .buttonStyle(.plain)
             .cardRow()
         } header: {
             sectionHeader("管理")
         }
     }
 
-    private func manageRow(icon: String, title: String, subtitle: String,
-                           showChevron: Bool = true) -> some View {
+    private func manageRow(icon: String, title: String, subtitle: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .foregroundStyle(Color.fancyAccent)
@@ -175,11 +190,9 @@ struct NodesView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            if showChevron {
-                Image(systemName: "chevron.right")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-            }
+            Image(systemName: "chevron.right")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

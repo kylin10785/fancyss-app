@@ -174,7 +174,10 @@ struct SettingsView: View {
         if setting.isToggle {
             Toggle("", isOn: Binding(
                 get: { setting.value.boolValue },
-                set: { newValue in requestChange(setting, value: .bool(newValue)) }
+                // Go 契约 value 恒为字符串，bool 项是 "1"/"0"，按规范型提交
+                set: { newValue in
+                    requestChange(setting, value: .string(newValue ? "1" : "0"))
+                }
             ))
             .labelsHidden()
             .tint(.fancyAccent)
@@ -220,7 +223,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
     }
 
     private func checkHealth() async {

@@ -1169,15 +1169,27 @@ struct RemoteSetting: Decodable, Identifiable, Equatable {
     }
 }
 
+/// GET /api/settings 的响应：Go handleSettings 直接返回顶层数组
+/// [{key,label,value,type,options?,apply_kind}]（value 恒为字符串，
+/// bool 是 "0"/"1"，options 仅 select 有），不是 {settings:[...]} 对象。
+/// 1.3.1 按对象解码，顶层数组在 keyed container 处抛错，
+/// 界面只报「接口返回的数据看不懂」。对象形仅作旧接口兜底。
 struct RemoteSettingsResponse: Decodable {
     let settings: [RemoteSetting]
 
     init(from decoder: Decoder) throws {
+        if let list = try? decoder.singleValueContainer()
+            .decode([RemoteSetting].self) {
+            settings = list
+            return
+        }
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        settings = ((try? c.decodeIfPresent([RemoteSetting].self, forKey: .settings)) ?? nil) ?? []
+        settings = ((try? c.decodeIfPresent([RemoteSetting].self, forKey: .settings)) ?? nil)
+            ?? ((try? c.decodeIfPresent([RemoteSetting].self, forKey: .items)) ?? nil)
+            ?? []
     }
 
-    enum CodingKeys: String, CodingKey { case settings }
+    enum CodingKeys: String, CodingKey { case settings, items }
 }
 
 // MARK: - v1.3.0 接口（节点管理 / 订阅 / 黑白名单 / 虚拟组 / 更新 / 实时日志）

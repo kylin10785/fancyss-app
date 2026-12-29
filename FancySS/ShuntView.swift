@@ -303,7 +303,11 @@ struct ShuntView: View {
     }
 
     private func deviceGroupCard(_ group: DeviceGroup) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // mode 0 = 不通过代理：default_target 只是残留配置（如 R6），
+        // 设备实际不走代理，不展示「默认 → …」以免误导
+        let isBypass = group.modeLabel == "不通过代理"
+            || (group.mode == 0 && group.modeLabel.isEmpty)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "laptopcomputer.and.iphone")
                     .foregroundStyle(Color.fancyAccent)
@@ -325,7 +329,7 @@ struct ShuntView: View {
                 if !group.modeLabel.isEmpty {
                     Text("· \(group.modeLabel)")
                 }
-                if let target = group.defaultTarget {
+                if !isBypass, let target = group.defaultTarget {
                     Text("· 默认 → \(target.displayName)")
                 }
             }
@@ -499,9 +503,11 @@ struct ShuntView: View {
             }
 
             if let remaining = vm.shunt?.remaining {
-                // gate 两行固定网格：第一行模式/入口/端口，第二行 UDP/QUIC
+                // gate 两行：第一行模式/入口/端口，第二行 UDP/QUIC。
+                // 用 FlowLayout 而不是定宽 HStack：放不下自动换行，
+                // 标签文字永不被压缩丢弃（1.3.1 真机只剩图标/勾）。
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 14) {
+                    FlowLayout(spacing: 14, lineSpacing: 6) {
                         gateTag(icon: "arrow.triangle.branch", text: remaining.aclModeText)
                         if let gate = remaining.gate {
                             if gate.ingressText != remaining.aclModeText {
@@ -509,17 +515,15 @@ struct ShuntView: View {
                             }
                             gateTag(icon: "number", text: gate.portsText)
                         }
-                        Spacer(minLength: 0)
                     }
                     if let gate = remaining.gate {
-                        HStack(spacing: 16) {
+                        FlowLayout(spacing: 16, lineSpacing: 6) {
                             checkItem("UDP 代理", checked: gate.udp)
                             checkItem("拦截 UDP 443", checked: gate.quicBlock)
                             if !gate.customPorts.isEmpty {
                                 gateTag(icon: "slider.horizontal.3",
                                         text: "自定义端口 \(gate.customPorts)")
                             }
-                            Spacer(minLength: 0)
                         }
                     }
                 }
@@ -529,21 +533,26 @@ struct ShuntView: View {
         .glassCard(cornerRadius: 14)
     }
 
+    // 不用 Label：Label 在受限宽度的横排里会自适应丢弃标题、只留图标
+    // （叠加 lineLimit/minimumScaleFactor/fixedSize 后真机复现：高度正常、
+    // 图标和勾都在、文字整段不见；同卡的普通 Text 都正常）。
+    // 显式 Image + Text，文字按理想宽度完整显示。
     private func gateTag(icon: String, text: String) -> some View {
-        Label(text, systemImage: icon)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .fixedSize(horizontal: true, vertical: false)
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+            Text(text)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 
     private func checkItem(_ title: String, checked: Bool) -> some View {
-        Label(title, systemImage: checked ? "checkmark.square.fill" : "square")
-            .font(.caption)
-            .foregroundStyle(checked ? Color.fancyAccent : Color.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
+        HStack(spacing: 5) {
+            Image(systemName: checked ? "checkmark.square.fill" : "square")
+            Text(title)
+        }
+        .font(.caption)
+        .foregroundStyle(checked ? Color.fancyAccent : Color.secondary)
     }
 
     private func ruleRow(index: Int, rule: ShuntRule) -> some View {
