@@ -100,9 +100,10 @@ struct NodesView: View {
             .accessibilityLabel("测速 \(node.name)")
         }
         .padding(14)
-        .background(
-            node.current ? Color.fancyAccent.opacity(0.14) : Color.fancyCard,
-            in: RoundedRectangle(cornerRadius: 12)
+        .glassCard(
+            cornerRadius: 12,
+            tint: node.current ? Color.fancyAccent.opacity(0.35) : Color.fancyCard.opacity(0.45),
+            fallback: node.current ? Color.fancyAccent.opacity(0.14) : Color.fancyCard
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12)
