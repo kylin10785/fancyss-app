@@ -92,7 +92,6 @@ struct RuleEditorView: View {
                 Text(errorMessage ?? "")
             }
         }
-        .preferredColorScheme(.dark)
         .tint(.fancyAccent)
     }
 
