@@ -27,7 +27,7 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(Color.fancyCard, in: Capsule())
+                    .glassCapsule(tint: Color.fancyCard)
                     .shadow(radius: 6)
                 }
                 if let toast = vm.toast {
