@@ -23,6 +23,8 @@ struct RuleEditorView: View {
     @State private var targetID: String
     @State private var isSaving = false
     @State private var errorMessage: String?
+    /// 展开的预设分组（默认只展开选中项所在组）
+    @State private var expandedGroups: Set<String>
 
     private let knownProtocols = ["http", "tls", "bittorrent"]
 
@@ -44,6 +46,54 @@ struct RuleEditorView: View {
             ? "main"
             : (options.first?.id ?? "direct")
         _targetID = State(initialValue: rule?.target.id ?? defaultTarget)
+        let initialPresetID = rule?.presetID ?? presets.first?.id ?? ""
+        _expandedGroups = State(initialValue: [Self.presetCategory(for: initialPresetID)])
+    }
+
+    // MARK: - 预设分组（接口无类别字段，按 id 归类，名称关键词兜底）
+
+    private static let categoryOrder = [
+        "AI", "流媒体", "社交通讯", "游戏", "开发与服务", "金融支付", "国内直连", "扩展规则", "其他",
+    ]
+
+    private static func presetCategory(for id: String) -> String {
+        switch id {
+        case "ai", "openai", "claude", "gemini":
+            return "AI"
+        case "media", "youtube", "netflix", "disney", "max", "primevideo",
+             "appletv", "spotify", "tiktok", "bilibili", "bahamut":
+            return "流媒体"
+        case "telegram", "twitter", "discord", "social-media":
+            return "社交通讯"
+        case "games", "pubg":
+            return "游戏"
+        case "github", "google", "apple", "microsoft", "cloudflare",
+             "scholar", "trackerslist", "networktest", "connectivity-check":
+            return "开发与服务"
+        case "bybit", "cryptocurrency", "paypal":
+            return "金融支付"
+        case "google-cn", "apple-cn", "microsoft-cn", "games-cn", "chnlist":
+            return "国内直连"
+        case "proxy", "gfw":
+            return "扩展规则"
+        default:
+            let lower = id.lowercased()
+            if lower.hasSuffix("-cn") || lower.contains("china") { return "国内直连" }
+            if lower.contains("game") { return "游戏" }
+            if lower.contains("media") || lower.contains("video") { return "流媒体" }
+            return "其他"
+        }
+    }
+
+    private var presetGroups: [(category: String, items: [ShuntPreset])] {
+        var grouped: [String: [ShuntPreset]] = [:]
+        for preset in presets {
+            grouped[Self.presetCategory(for: preset.id), default: []].append(preset)
+        }
+        return Self.categoryOrder.compactMap { category in
+            guard let items = grouped[category], !items.isEmpty else { return nil }
+            return (category: category, items: items)
+        }
     }
 
     var body: some View {
@@ -132,9 +182,32 @@ struct RuleEditorView: View {
                     ip: rule?.presetIP ?? []
                 )
             }
-            ForEach(presets) { preset in
-                presetRow(id: preset.id, label: preset.label, detail: preset.detail,
-                          site: preset.site, ip: preset.ip)
+            ForEach(presetGroups, id: \.category) { group in
+                DisclosureGroup(isExpanded: groupBinding(group.category)) {
+                    ForEach(group.items) { preset in
+                        presetRow(id: preset.id, label: preset.label,
+                                  detail: preset.detail,
+                                  site: preset.site, ip: preset.ip)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(group.category)
+                            .font(.body.weight(.semibold))
+                        Text("\(group.items.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let selected = group.items.first(where: { $0.id == presetID }) {
+                            Spacer(minLength: 0)
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(Color.fancyAccent)
+                                .font(.caption)
+                            Text(selected.label)
+                                .font(.caption)
+                                .foregroundStyle(Color.fancyAccent)
+                                .lineLimit(1)
+                        }
+                    }
+                }
             }
             if presets.isEmpty && presetID.isEmpty {
                 Text("接口未返回预设列表，可以切到「自定义」填写域名/IP")
@@ -144,6 +217,19 @@ struct RuleEditorView: View {
         } header: {
             Text("选择预设")
         }
+    }
+
+    private func groupBinding(_ category: String) -> Binding<Bool> {
+        Binding(
+            get: { expandedGroups.contains(category) },
+            set: { expanded in
+                if expanded {
+                    expandedGroups.insert(category)
+                } else {
+                    expandedGroups.remove(category)
+                }
+            }
+        )
     }
 
     private func presetRow(id: String, label: String, detail: String,
