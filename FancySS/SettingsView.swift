@@ -361,7 +361,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.3"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.4"
     }
 
     private func checkHealth() async {

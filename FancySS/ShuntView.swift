@@ -1,12 +1,15 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
-/// 分流页 v1.4.3：照 fancyss 插件「高级分流」双栏版式重做。
+/// 分流页 v1.4.4：照 fancyss 插件「高级分流」双栏版式重做。
 /// 左匹配规则、右出站、中间彩色虚线连接（两边方块收窄、字体小一号，
 /// 虚线尽量长），左侧一条竖虚线总线串起全部规则。
 /// 手机画面小做减法：去掉顶部状态卡 / 流量条 / 分流检测 / DNS 区，
-/// 拖拽排序为自定义手势（禁用 List onMove 的整行快照）：长按规则盒
-/// 抬起浮层跟随手指，其他行实时让位，松手写入草稿；
+/// 拖拽排序走系统 onDrag/onDrop（禁用 List onMove 的整行快照，
+/// 自定义 sequenced 手势在 List 内会被滚动/按钮吞掉已弃用）：
+/// 长按规则盒系统抬起预览（只渲染规则盒），dropEntered 实时让位，
+/// 松手写入草稿，取消拖拽自动还原；
 /// 只留设备分流条 → 剩余主机 gate → 规则↔出站 → 兜底 → 添加规则。
 /// 卡片/按钮走液态玻璃（Glass.swift）：深色天选青辉光、浅色浅玻璃。
 /// 改动仍先进入待保存草稿，底部悬浮条一次批量提交。
@@ -21,12 +24,10 @@ struct ShuntView: View {
     @State private var ruleToDelete: ShuntRule?
     @State private var showFallbackPicker = false
     @State private var expandedDeviceGroups: Set<String> = []
-    // 自定义拖拽排序（不用 List onMove：长按会抬起整行白底快照）
+    // 系统拖拽排序（不用 List onMove：长按会抬起整行白底快照）
     @State private var dragOrder: [ShuntRule]?
     @State private var draggingID: String?
-    @State private var dragTranslation: CGFloat = 0
-    @State private var rowFrames: [String: CGRect] = [:]
-    @State private var dragStartFrame: CGRect?
+    @State private var dropCommitted = false
 
     private var rules: [ShuntRule] { dragOrder ?? vm.displayRules }
     private var isDark: Bool { colorScheme == .dark }
@@ -56,10 +57,6 @@ struct ShuntView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .coordinateSpace(name: "shuntList")
-            .scrollDisabled(draggingID != nil)
-            .overlay(alignment: .topLeading) { dragFloatingBox }
-            .onPreferenceChange(RowFrameKey.self) { rowFrames = $0 }
             .background(pageBackground.ignoresSafeArea())
             .environment(\.editMode, $editMode)
             .navigationTitle("高级分流")
@@ -384,11 +381,7 @@ struct ShuntView: View {
                 ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
                     ruleWireRow(index: index, rule: rule, isLast: false)
                         .plainRow()
-                        .background(GeometryReader { geo in
-                            Color.clear.preference(
-                                key: RowFrameKey.self,
-                                value: [rule.id: geo.frame(in: .named("shuntList"))])
-                        })
+                        .onDrop(of: [.text], delegate: dropDelegate(over: rule))
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 ruleToDelete = rule
@@ -420,6 +413,7 @@ struct ShuntView: View {
                 .moveDisabled(true)
                 fallbackWireRow
                     .plainRow()
+                    .onDrop(of: [.text], delegate: dropDelegate(over: nil))
             }
 
             Button {
@@ -507,20 +501,35 @@ struct ShuntView: View {
         let isDragging = draggingID == rule.id
         return HStack(spacing: 0) {
             busColumn(color: color, isLast: isLast)
-            // 被拖的规则盒原位留虚线占位，浮层单独跟随手指
-            Group {
-                if isDragging {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(color.opacity(0.5),
-                                      style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        .frame(height: 52)
-                } else {
-                    ruleBox(index: index, rule: rule, color: color)
+            // 被拖的规则盒原位留虚线占位（盒本体不卸载，免得系统
+            // 拖拽源视图身份变化把拖拽取消），系统预览跟随手指
+            ruleBox(index: index, rule: rule, color: color)
+                .opacity(isDragging ? 0 : 1)
+                .overlay {
+                    if isDragging {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(color.opacity(0.5),
+                                          style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    }
                 }
-            }
             .frame(width: 118)
             .contentShape(Rectangle())
-            .gesture(dragGesture(for: rule))
+            .onDrag {
+                guard rules.count > 1, !vm.isDraftBusy else {
+                    return NSItemProvider()
+                }
+                draggingID = rule.id
+                dragOrder = rules
+                dropCommitted = false
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                return NSItemProvider(object: rule.id as NSString)
+            } preview: {
+                // 系统预览只渲染规则方块，不带虚线/出站/整行白底
+                ruleBox(index: index, rule: rule, color: color)
+                    .frame(width: 118)
+                    .shadow(color: color.opacity(0.45), radius: 10, y: 4)
+                    .onDisappear { scheduleDragCleanup() }
+            }
             wire(color: color)
             outboundBox(target: rule.target, color: color,
                         badge: nil, dimmed: !rule.enabled)
@@ -529,77 +538,32 @@ struct ShuntView: View {
         .opacity(rule.enabled ? 1 : 0.55)
     }
 
-    // MARK: - 自定义拖拽排序（只抬规则方块）
+    // MARK: - 系统拖拽排序（只抬规则方块）
 
-    /// 浮层：被拖规则盒的副本，定位在原行位置 + 手指位移
-    @ViewBuilder
-    private var dragFloatingBox: some View {
-        if let id = draggingID,
-           let index = rules.firstIndex(where: { $0.id == id }),
-           let frame = dragStartFrame {
-            let rule = rules[index]
-            let color = rule.enabled ? wireColor(index) : Color.gray
-            ruleBox(index: index, rule: rule, color: color)
-                .frame(width: 118)
-                .scaleEffect(1.04)
-                .shadow(color: color.opacity(0.45), radius: 10, y: 4)
-                .offset(x: frame.minX + 18,
-                        y: frame.minY + (frame.height - 52) / 2 + dragTranslation)
-                .allowsHitTesting(false)
+    private func dropDelegate(over item: ShuntRule?) -> RuleDropDelegate {
+        RuleDropDelegate(
+            item: item,
+            dragOrder: $dragOrder,
+            draggingID: $draggingID,
+            dropCommitted: $dropCommitted
+        ) { order in
+            if order.map(\.id) != vm.displayRules.map(\.id) {
+                vm.draftReorderRules(order)
+            }
         }
     }
 
-    private func dragGesture(for rule: ShuntRule) -> some Gesture {
-        // 排序模式直接拖；普通模式长按 0.3s 后拖（点按编辑/滑动操作不受影响）
-        let press = LongPressGesture(minimumDuration: editMode.isEditing ? 0.05 : 0.3)
-        let drag = DragGesture(minimumDistance: 0, coordinateSpace: .named("shuntList"))
-        return press.sequenced(before: drag)
-            .onChanged { value in
-                guard case .second(true, let dragValue?) = value else { return }
-                if draggingID == nil {
-                    guard rules.count > 1, !vm.isDraftBusy else { return }
-                    draggingID = rule.id
-                    dragStartFrame = rowFrames[rule.id]
-                    dragOrder = rules
-                    dragTranslation = 0
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                }
-                guard draggingID == rule.id else { return }
-                dragTranslation = dragValue.translation.height
-                updateDragTarget(ruleID: rule.id)
-            }
-            .onEnded { _ in
-                guard draggingID == rule.id else { return }
-                if let order = dragOrder,
-                   order.map(\.id) != vm.displayRules.map(\.id) {
-                    vm.draftReorderRules(order)
-                }
+    /// 取消拖拽（松手在无效区）时 performDrop 不会调用，
+    /// 预览消失后若未提交则还原顺序，避免预览序残留
+    private func scheduleDragCleanup() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            if !dropCommitted, draggingID != nil {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    draggingID = nil
-                    dragStartFrame = nil
                     dragOrder = nil
-                    dragTranslation = 0
+                    draggingID = nil
                 }
             }
-    }
-
-    /// 拖动中心越过相邻行中心时，预览顺序实时让位
-    private func updateDragTarget(ruleID: String) {
-        guard var order = dragOrder,
-              let from = order.firstIndex(where: { $0.id == ruleID }),
-              let frame = dragStartFrame else { return }
-        let centerY = frame.midY + dragTranslation
-        var target = from
-        for (i, r) in order.enumerated() where r.id != ruleID {
-            guard let f = rowFrames[r.id] else { continue }
-            if i < from, centerY < f.midY { target = min(target, i) }
-            if i > from, centerY > f.midY { target = max(target, i) }
-        }
-        guard target != from else { return }
-        let moved = order.remove(at: from)
-        order.insert(moved, at: target)
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-            dragOrder = order
+            dropCommitted = false
         }
     }
 
@@ -854,12 +818,53 @@ struct DashedLine: Shape {
     }
 }
 
-/// 规则行在 List 坐标系中的位置（拖拽浮层定位/让位判定）
-struct RowFrameKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect],
-                       nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
+/// 规则拖拽落点：进入某行即实时让位，松手提交草稿。
+/// item 为 nil 表示兜底行（拖到最后）。
+struct RuleDropDelegate: DropDelegate {
+    let item: ShuntRule?
+    @Binding var dragOrder: [ShuntRule]?
+    @Binding var draggingID: String?
+    @Binding var dropCommitted: Bool
+    let onCommit: ([ShuntRule]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggingID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard let draggingID, var order = dragOrder,
+              let from = order.firstIndex(where: { $0.id == draggingID })
+        else { return }
+        let target: Int
+        if let item {
+            guard item.id != draggingID,
+                  let to = order.firstIndex(where: { $0.id == item.id })
+            else { return }
+            target = to
+        } else {
+            target = order.count - 1
+        }
+        guard target != from else { return }
+        let moved = order.remove(at: from)
+        order.insert(moved, at: target)
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            dragOrder = order
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard let order = dragOrder else { return false }
+        dropCommitted = true
+        onCommit(order)
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            dragOrder = nil
+            draggingID = nil
+        }
+        return true
     }
 }
 
