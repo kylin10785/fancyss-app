@@ -575,20 +575,28 @@ struct ShuntView: View {
                                 badge: outbound.isDefault ? "兜底" : nil,
                                 dimmed: false)
                         .frame(width: rightW)
-                        .overlay(alignment: .leading) {
-                            grip { dy, ended in
-                                dragOutbound(key: outbound.key, dy: dy, ended: ended)
-                            }
-                            .offset(x: -2)
-                        }
-                        .onTapGesture {
-                            if outbound.isDefault, !vm.isDraftBusy {
+                        // 点兜底盒选节点用 simultaneous tap：普通
+                        // onTapGesture 会和长按拖拽竞争、把长按吞掉
+                        // （左盒无 tap 所以能拖，右盒拖不动的根源）。
+                        // 长按拖动后 tap 不触发；再以 dragOutboundKey
+                        // 兜底防误触。
+                        .simultaneousGesture(TapGesture().onEnded {
+                            if outbound.isDefault, !vm.isDraftBusy,
+                               dragOutboundKey == nil {
                                 showFallbackPicker = true
                             }
-                        }
+                        })
                         .highPriorityGesture(longPressDrag { dy, ended in
                             dragOutbound(key: outbound.key, dy: dy, ended: ended)
                         })
+                        // 手柄 overlay 放在手势之后挂，保证手柄自己的
+                        // 高优先级 DragGesture 不被盒身长按手势盖住
+                        .overlay(alignment: .bottomLeading) {
+                            grip(height: 16) { dy, ended in
+                                dragOutbound(key: outbound.key, dy: dy, ended: ended)
+                            }
+                            .offset(x: 2, y: -2)
+                        }
                         .offset(x: rightX,
                                 y: CGFloat(index) * Self.rowH
                                     + (dragging ? dragOutboundOffset : 0))
@@ -918,6 +926,9 @@ struct ShuntView: View {
                 .stroke(color.opacity(isDark ? 0.45 : 0.35), lineWidth: 1)
         )
         .shadow(color: color.opacity(isDark ? 0.30 : 0.10), radius: 6)
+        // 整盒命中：右盒没有按钮，文字外的空白区默认不接收触摸，
+        // 长按落在空白处直接穿透失效（左盒有按钮所以没事）
+        .contentShape(Rectangle())
     }
 
     // MARK: - 小组件
