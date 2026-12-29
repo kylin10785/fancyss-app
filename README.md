@@ -14,7 +14,12 @@ App 通过局域网 HTTP 调路由器上的接口层（默认 `http://192.168.50
 | `POST /api/toggle` `{enable}` | 开/关插件 |
 | `POST /api/ping` `{id}` | 单节点测速 |
 | `POST /api/pingall` | 全部测速 |
-| `GET /api/shunt` | 分流规则（含启用状态）+ 兜底节点 |
+| `GET /api/shunt` | 分流全量：规则/兜底/流量与内存摘要/设备分流组/剩余主机 gate/预设（旧版只有规则+兜底也能解） |
+| `POST /api/shunt/rule/add` | 新增分流规则（预设或自定义域名/IP） |
+| `POST /api/shunt/rule/update` | 修改分流规则 |
+| `POST /api/shunt/rule/delete` `{rule_id}` | 删除分流规则 |
+| `POST /api/shunt/rule/copy` `{rule_id}` | 复制分流规则 |
+| `POST /api/shunt/rule/reorder` `{scope, rule_ids}` | 规则排序 |
 | `POST /api/shunt/target` `{rule_id, node_id}` | 改规则目标（直连 `node_id="direct"`） |
 | `POST /api/shunt/toggle` `{rule_id, enabled}` | 启用/停用规则 |
 | `POST /api/shunt/fallback` `{node_id}` | 改兜底节点 |
@@ -63,7 +68,9 @@ FancySS/
   ContentView.swift             底部 TabView：首页/节点/分流/日志/设置
   HomeView.swift                首页：状态卡/流量/重启/更新订阅
   NodesView.swift               节点页：列表/切换/单测/全测
-  ShuntView.swift               分流页：规则开关/改目标/换兜底 + DNS 只读
+  ShuntView.swift               分流页：状态条/设备组/剩余主机规则（增删改复制排序）/兜底 + DNS 只读
+  RuleEditorView.swift          规则新建/编辑页
+  Glass.swift                   液态玻璃（iOS 26 glassEffect，旧系统深色卡片回退）
   LogView.swift                 日志页：等宽字体滚动
   AppViewModel.swift            全局状态与操作
   Theme.swift                   深色 + 天选青绿主题
@@ -72,7 +79,7 @@ FancySS/
   APIClient.swift               接口客户端
   Models.swift                  接口数据模型
   Assets.xcassets/              图标（占位，无图；想换图标往 AppIcon 里塞 1024 图）
-.github/workflows/build.yml     CI：xcodegen + xcodebuild 未签名打包 IPA
+.github/workflows/build.yml     CI：macos-26（Xcode 26）xcodegen + xcodebuild 未签名打包 IPA
 ```
 
 ## 本地编译（有 Mac 时）
