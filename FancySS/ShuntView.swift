@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// 分流页 v1.4.0：照 fancyss 插件「高级分流」双栏版式重做。
+/// 分流页 v1.4.1：照 fancyss 插件「高级分流」双栏版式重做。
 /// 左匹配规则、右出站、中间彩色虚线连接（两边方块收窄、字体小一号，
 /// 虚线尽量长），左侧一条竖虚线总线串起全部规则。
 /// 手机画面小做减法：去掉顶部状态卡 / 流量条 / 分流检测 / DNS 区，
+/// 排序模式行内只显示规则盒（出站/虚线透明占位），拖起的只有方块本身；
 /// 只留设备分流条 → 剩余主机 gate → 规则↔出站 → 兜底 → 添加规则。
 /// 卡片/按钮走液态玻璃（Glass.swift）：深色天选青辉光、浅色浅玻璃。
 /// 改动仍先进入待保存草稿，底部悬浮条一次批量提交。
@@ -296,21 +297,19 @@ struct ShuntView: View {
 
             if expanded {
                 ForEach(group.members) { member in
+                    // 成员行只留名字+地址：匹配方式是组级说明（标题行
+                    // 「仅匹配 IPv4」标签），每行重复太啰嗦
                     HStack(spacing: 8) {
                         Text(member.displayName)
                             .font(.caption)
                             .lineLimit(1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
                         Text(member.detailText)
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if let label = member.matchModeLabel {
-                            pill(label, color: .gray)
-                        }
-                        if let label = member.ipv6ModeLabel {
-                            pill(label, color: .gray)
-                        }
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .opacity(member.enabled ? 1 : 0.5)
                 }
@@ -431,30 +430,29 @@ struct ShuntView: View {
         }
     }
 
-    /// 剩余主机头：gate 标签一行横滑，不占高度
+    /// 剩余主机头：gate 标签换行完整显示（横滑时右侧标签会被裁一半）
     private var remainingHeader: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                if let remaining = vm.shunt?.remaining {
-                    gateChip(remaining.aclModeText, highlighted: true)
-                    if let gate = remaining.gate {
-                        if gate.ingressText != remaining.aclModeText {
-                            gateChip(gate.ingressText)
-                        }
-                        gateChip(gate.portsText)
-                        gateChip("UDP 代理", checked: gate.udp)
-                        gateChip("拦截 UDP 443", checked: gate.quicBlock)
-                        if !gate.customPorts.isEmpty {
-                            gateChip("自定义端口 \(gate.customPorts)")
-                        }
+        FlowLayout(spacing: 6, lineSpacing: 6) {
+            if let remaining = vm.shunt?.remaining {
+                gateChip(remaining.aclModeText, highlighted: true)
+                if let gate = remaining.gate {
+                    if gate.ingressText != remaining.aclModeText {
+                        gateChip(gate.ingressText)
+                    }
+                    gateChip(gate.portsText)
+                    gateChip("UDP 代理", checked: gate.udp)
+                    gateChip("拦截 UDP 443", checked: gate.quicBlock)
+                    if !gate.customPorts.isEmpty {
+                        gateChip("自定义端口 \(gate.customPorts)")
                     }
                 }
-                if vm.draftChangeCount > 0 {
-                    pill("待保存 \(vm.draftChangeCount) 处", color: .orange)
-                }
             }
-            .padding(.vertical, 2)
+            if vm.draftChangeCount > 0 {
+                pill("待保存 \(vm.draftChangeCount) 处", color: .orange)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
     }
 
     private func gateChip(_ text: String, highlighted: Bool = false,
@@ -482,7 +480,7 @@ struct ShuntView: View {
                 .padding(.leading, 18)
             Spacer(minLength: 0)
             Text("Xray 出站")
-                .frame(width: 128, alignment: .trailing)
+                .frame(width: 136, alignment: .trailing)
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
@@ -493,16 +491,23 @@ struct ShuntView: View {
 
     private func ruleWireRow(index: Int, rule: ShuntRule, isLast: Bool) -> some View {
         let color = rule.enabled ? wireColor(index) : Color.gray
+        // 排序模式：List 拖动会把整行快照抬起，只让规则盒可见、
+        // 总线/虚线/出站盒透明占位，拖起的就只有方块本身
+        let sorting = editMode.isEditing
         return HStack(spacing: 0) {
             busColumn(color: color, isLast: isLast)
+                .opacity(sorting ? 0 : 1)
             ruleBox(index: index, rule: rule, color: color)
                 .frame(width: 118)
             wire(color: color)
+                .opacity(sorting ? 0 : 1)
             outboundBox(target: rule.target, color: color,
                         badge: nil, dimmed: !rule.enabled)
-                .frame(width: 128)
+                .frame(width: 136)
+                .opacity(sorting ? 0 : 1)
         }
         .opacity(rule.enabled ? 1 : 0.55)
+        .animation(.easeInOut(duration: 0.2), value: sorting)
     }
 
     private var fallbackWireRow: some View {
@@ -533,8 +538,10 @@ struct ShuntView: View {
             }
             .buttonStyle(.plain)
             .disabled(vm.isDraftBusy || vm.shunt == nil)
-            .frame(width: 128)
+            .frame(width: 136)
         }
+        .opacity(editMode.isEditing ? 0.35 : 1)
+        .animation(.easeInOut(duration: 0.2), value: editMode.isEditing)
     }
 
     /// 左侧竖虚线总线：圆点对齐行中心，虚线上下贯通相邻行
@@ -612,6 +619,11 @@ struct ShuntView: View {
                     pill("未保存", color: .orange)
                 }
                 Spacer(minLength: 0)
+                if editMode.isEditing {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 opButton("doc.on.doc") {
                     withAnimation { vm.draftCopyRule(rule) }
                 }
@@ -648,21 +660,31 @@ struct ShuntView: View {
         .buttonStyle(.plain)
     }
 
-    /// 右盒：出站名 + 延迟徽标 + 流量小字一行
+    /// 右盒：出站名（可两行全显不省略）+ 流量/延迟一行
     private func outboundBox(target: ShuntTarget?, color: Color,
                              badge: String?, dimmed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
+            HStack(alignment: .top, spacing: 4) {
                 Circle()
                     .fill(color)
                     .frame(width: 6, height: 6)
+                    .padding(.top, 4)
                     .shadow(color: color.opacity(isDark ? 0.9 : 0.4), radius: 3)
                 Text(target?.displayName ?? "—")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 2)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 5) {
+                if let target, target.uplink != nil || target.downlink != nil {
+                    Text("↑\(formatBytesCompact(target.uplink)) ↓\(formatBytesCompact(target.downlink))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
                 if let badge {
                     Text(badge)
                         .font(.caption2.weight(.medium))
@@ -681,17 +703,11 @@ struct ShuntView: View {
                         .fixedSize()
                 }
             }
-            if let target, target.uplink != nil || target.downlink != nil {
-                Text("↑\(formatBytesCompact(target.uplink)) ↓\(formatBytesCompact(target.downlink))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .padding(.leading, 10)
-            }
+            .padding(.leading, 10)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
-        .frame(height: 52, alignment: .leading)
+        .frame(minHeight: 52, alignment: .leading)
         .glassCard(cornerRadius: 10,
                    tint: color.opacity(isDark ? 0.12 : 0.08),
                    fallback: Color.fancyCard)
