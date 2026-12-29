@@ -1,0 +1,57 @@
+import SwiftUI
+
+extension Color {
+    static let fancyAccent = Color(red: 0.0, green: 0.78, blue: 0.66) // 天选青绿
+    static let fancyBackground = Color(red: 0.05, green: 0.07, blue: 0.09)
+    static let fancyCard = Color(red: 0.10, green: 0.13, blue: 0.16)
+}
+
+func latencyColor(_ ms: Int?) -> Color {
+    guard let ms else { return .gray }
+    if ms < 100 { return .fancyAccent }
+    if ms < 200 { return .yellow }
+    return .orange
+}
+
+func formatBytes(_ bytes: Int64?) -> String {
+    guard let bytes else { return "—" }
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    var value = Double(bytes)
+    var idx = 0
+    while value >= 1024 && idx < units.count - 1 {
+        value /= 1024
+        idx += 1
+    }
+    return String(format: idx == 0 ? "%.0f %@" : "%.2f %@", value, units[idx])
+}
+
+struct ErrorBanner: View {
+    let message: String
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(message).font(.footnote)
+            Spacer()
+        }
+        .foregroundStyle(.orange)
+        .padding(12)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct ToastView: View {
+    let message: String
+    let isError: Bool
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: isError ? "xmark.circle.fill" : "checkmark.circle.fill")
+            Text(message).font(.footnote)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(isError ? Color.red.opacity(0.85) : Color.fancyAccent.opacity(0.9),
+                    in: Capsule())
+        .shadow(radius: 6)
+    }
+}
