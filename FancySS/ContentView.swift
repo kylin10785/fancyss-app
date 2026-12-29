@@ -14,7 +14,7 @@ struct ContentView: View {
                 .tabItem { Label("分流", systemImage: "arrow.triangle.branch") }
             LogView(settings: settings, vm: vm)
                 .tabItem { Label("日志", systemImage: "doc.text") }
-            SettingsView(settings: settings)
+            SettingsView(settings: settings, vm: vm)
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
         .tint(.fancyAccent)

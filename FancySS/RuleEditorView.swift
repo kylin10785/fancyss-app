@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// 规则新建 / 编辑页。保存失败时弹接口错误原文，页面不关闭。
+/// 规则新建 / 编辑页。保存 = 加入待保存草稿（回分流页点「保存并应用」才生效）；
+/// 校验失败时弹提示，页面不关闭。
 struct RuleEditorView: View {
     /// nil = 新建
     let rule: ShuntRule?
@@ -73,7 +74,7 @@ struct RuleEditorView: View {
                     if isSaving {
                         ProgressView().controlSize(.small)
                     } else {
-                        Button("保存") {
+                        Button("加入待保存") {
                             Task { await save() }
                         }
                         .fontWeight(.semibold)
@@ -98,9 +99,13 @@ struct RuleEditorView: View {
     // MARK: - 分区
 
     private var nameSection: some View {
-        Section("规则名称") {
+        Section {
             TextField("例如：流媒体", text: $name)
                 .autocorrectionDisabled()
+        } header: {
+            Text("规则名称")
+        } footer: {
+            Text("保存后先进入待保存草稿，回到分流页点「保存并应用」才生效。")
         }
     }
 
@@ -350,6 +355,7 @@ struct RuleEditorView: View {
 
         let orderedProtocols = knownProtocols.filter { selectedProtocols.contains($0) }
             + selectedProtocols.filter { !knownProtocols.contains($0) }.sorted()
+        let selectedPreset = presets.first { $0.id == presetID }
         let draft = ShuntRuleDraft(
             name: trimmedName,
             matchType: matchType,
@@ -360,7 +366,11 @@ struct RuleEditorView: View {
             network: network,
             port: trimmedPort,
             targetID: targetID,
-            scope: nil
+            scope: nil,
+            presetLabel: matchType == "preset"
+                ? (selectedPreset?.label ?? rule?.presetLabel) : nil,
+            presetSite: selectedPreset?.site ?? rule?.presetSite ?? [],
+            presetIP: selectedPreset?.ip ?? rule?.presetIP ?? []
         )
 
         isSaving = true

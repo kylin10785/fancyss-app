@@ -235,26 +235,35 @@ struct ShuntTarget: Decodable, Identifiable, Equatable {
 
 struct ShuntRule: Decodable, Identifiable, Equatable {
     let id: String
-    let name: String
+    var name: String
     var enabled: Bool
     /// 规则所属范围：剩余主机规则一般为 "remaining"，设备组规则为组标识。
-    /// 旧接口没有该字段，默认 "remaining"（排序接口要用）。
-    let scope: String
+    /// 旧接口没有该字段，默认 "remaining"。
+    var scope: String
     var order: Int
     /// "preset" / "custom"
-    let matchType: String
-    let presetID: String?
-    let presetLabel: String?
-    let presetSite: [String]
-    let presetIP: [String]
-    let customDomains: [String]
-    let customIPs: [String]
-    let protocols: [String]
+    var matchType: String
+    var presetID: String?
+    var presetLabel: String?
+    var presetSite: [String]
+    var presetIP: [String]
+    var customDomains: [String]
+    var customIPs: [String]
+    var protocols: [String]
     /// "tcp" / "udp" / "tcp,udp"（接口若给 "tcp/udp" 在此归一化）
-    let network: String
+    var network: String
     /// 端口串，空 = 全部端口
-    let port: String
-    let target: ShuntTarget
+    var port: String
+    var target: ShuntTarget
+    /// 保存语义："hot" 热重载（规则类默认）/ "restart" 必须重启插件。
+    /// 接口可选字段 apply_kind / requires_restart，缺失按 hot。
+    var applyKind: String
+
+    var requiresRestart: Bool { applyKind == "restart" }
+
+    /// 本地新建/复制、尚未保存到路由器的规则（id 为本地临时 id，
+    /// 提交 /api/shunt/apply 时不带 id，服务端按新规则创建）
+    var isLocalNew: Bool { id.hasPrefix("local-") }
 
     /// 匹配摘要：预设名，或自定义域名/IP 条数
     var matchSummary: String {
@@ -276,6 +285,41 @@ struct ShuntRule: Decodable, Identifiable, Equatable {
         case "udp": return "UDP"
         default: return "TCP+UDP"
         }
+    }
+
+    init(id: String, name: String, enabled: Bool = true, scope: String = "remaining",
+         order: Int = 0, matchType: String, presetID: String? = nil,
+         presetLabel: String? = nil, presetSite: [String] = [], presetIP: [String] = [],
+         customDomains: [String] = [], customIPs: [String] = [], protocols: [String] = [],
+         network: String = "tcp,udp", port: String = "", target: ShuntTarget,
+         applyKind: String = "hot") {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.scope = scope
+        self.order = order
+        self.matchType = matchType
+        self.presetID = presetID
+        self.presetLabel = presetLabel
+        self.presetSite = presetSite
+        self.presetIP = presetIP
+        self.customDomains = customDomains
+        self.customIPs = customIPs
+        self.protocols = protocols
+        self.network = network
+        self.port = port
+        self.target = target
+        self.applyKind = applyKind
+    }
+
+    /// 复制一条规则（新 id、新名字，其余字段照抄，含 applyKind）
+    func duplicated(id: String, name: String) -> ShuntRule {
+        ShuntRule(id: id, name: name, enabled: enabled, scope: scope, order: order,
+                  matchType: matchType, presetID: presetID, presetLabel: presetLabel,
+                  presetSite: presetSite, presetIP: presetIP,
+                  customDomains: customDomains, customIPs: customIPs,
+                  protocols: protocols, network: network, port: port,
+                  target: target, applyKind: applyKind)
     }
 
     init(from decoder: Decoder) throws {
@@ -311,8 +355,16 @@ struct ShuntRule: Decodable, Identifiable, Equatable {
             target = obj
         } else if let str = flexString(c, .target), !str.isEmpty {
             target = ShuntTarget(id: str, name: "")
+        } else if let tid = flexID(c, .targetID) {
+            target = ShuntTarget(id: tid, name: "")
         } else {
             target = ShuntTarget(id: "direct", name: "直连")
+        }
+        let rawKind = (flexString(c, .applyKind) ?? "").lowercased()
+        if rawKind == "restart" || flexBool(c, .requiresRestart) == true {
+            applyKind = "restart"
+        } else {
+            applyKind = "hot"
         }
     }
 
@@ -326,6 +378,9 @@ struct ShuntRule: Decodable, Identifiable, Equatable {
         case customDomains = "custom_domains"
         case customIPs = "custom_ips"
         case protocols = "protocol"
+        case applyKind = "apply_kind"
+        case requiresRestart = "requires_restart"
+        case targetID = "target_id"
     }
 }
 
@@ -581,7 +636,7 @@ struct ShuntResponse: Decodable {
     }
 }
 
-/// 编辑/新建规则时提交的草稿，APIClient 负责拼请求体
+/// 编辑/新建规则时提交的草稿，先进本地待保存草稿，保存时批量 apply
 struct ShuntRuleDraft {
     var name: String
     var matchType: String // "preset" / "custom"
@@ -593,6 +648,10 @@ struct ShuntRuleDraft {
     var port: String = ""
     var targetID: String
     var scope: String?
+    /// 预设展示信息（编辑页从预设列表带过来，草稿行上显示用，不提交）
+    var presetLabel: String?
+    var presetSite: [String] = []
+    var presetIP: [String] = []
 }
 
 /// 出站选择项（直连 / 主节点 / 设备组 / 节点统一成一种行）
@@ -692,4 +751,379 @@ struct TrafficResponse: Decodable {
         upBytes = flexInt64(c, .upBytes)
         downBytes = flexInt64(c, .downBytes)
     }
+}
+
+// MARK: - v1.2.0 接口（apply / detail / check / settings，全部容错解码）
+
+/// POST /api/shunt/apply 与 POST /api/settings 的返回：
+/// {ok, apply:"hot"|"restart"|"none"}，apply 缺失时由调用方按预期兜底
+struct ApplyResponse: Decodable {
+    let ok: Bool
+    let apply: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = flexBool(c, .ok) ?? false
+        apply = flexString(c, .apply)?.lowercased()
+    }
+
+    enum CodingKeys: String, CodingKey { case ok, apply }
+}
+
+/// POST /api/shunt/check 返回
+struct ShuntCheckResponse: Decodable {
+    let domain: String
+    let matched: MatchedRule?
+    let target: ShuntTarget?
+    let via: String
+    let note: String
+
+    struct MatchedRule: Decodable {
+        let ruleID: String
+        let ruleName: String
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ruleID = flexID(c, .ruleID) ?? flexID(c, .id) ?? ""
+            ruleName = flexString(c, .ruleName) ?? flexString(c, .name) ?? ""
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, name
+            case ruleID = "rule_id"
+            case ruleName = "rule_name"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        domain = flexString(c, .domain) ?? ""
+        // matched 可能为 null / false / 对象
+        matched = (try? c.decodeIfPresent(MatchedRule.self, forKey: .matched)) ?? nil
+        if let obj = try? c.decode(ShuntTarget.self, forKey: .target) {
+            target = obj
+        } else if let str = flexString(c, .target), !str.isEmpty {
+            target = ShuntTarget(id: str, name: "")
+        } else if let tid = flexID(c, .targetID) {
+            target = ShuntTarget(id: tid, name: flexString(c, .targetName) ?? "")
+        } else {
+            target = nil
+        }
+        via = flexString(c, .via) ?? ""
+        note = flexString(c, .note) ?? flexString(c, .message) ?? ""
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case domain, matched, target, via, note, message
+        case targetID = "target_id"
+        case targetName = "target_name"
+    }
+}
+
+/// GET /api/detail 返回
+struct DetailResponse: Decodable {
+    let version: String?
+    let mode: String?
+    let running: Bool
+    let uptimeSec: Int64?
+    let xray: DetailXray?
+    let dns: DetailDNS?
+    let nodes: DetailNodes?
+    let shunt: DetailShunt?
+    let ports: [DetailPort]
+    let checks: [DetailCheck]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = flexString(c, .version)
+        mode = flexString(c, .mode)
+        running = flexBool(c, .running) ?? false
+        uptimeSec = flexInt64(c, .uptimeSec) ?? flexInt64(c, .uptime)
+        xray = (try? c.decodeIfPresent(DetailXray.self, forKey: .xray)) ?? nil
+        dns = (try? c.decodeIfPresent(DetailDNS.self, forKey: .dns)) ?? nil
+        nodes = (try? c.decodeIfPresent(DetailNodes.self, forKey: .nodes)) ?? nil
+        shunt = (try? c.decodeIfPresent(DetailShunt.self, forKey: .shunt)) ?? nil
+        ports = ((try? c.decodeIfPresent([DetailPort].self, forKey: .ports)) ?? nil) ?? []
+        checks = ((try? c.decodeIfPresent([DetailCheck].self, forKey: .checks)) ?? nil) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, mode, running, xray, dns, nodes, shunt, ports, checks
+        case uptimeSec = "uptime_sec"
+        case uptime
+    }
+}
+
+struct DetailXray: Decodable {
+    let pid: Int?
+    let memoryText: String?
+    let memoryRSSKB: Int64?
+    let version: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pid = flexInt(c, .pid)
+        memoryText = flexString(c, .memoryText)
+        memoryRSSKB = flexInt64(c, .memoryRSSKB)
+        version = flexString(c, .version)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pid, version
+        case memoryText = "memory_text"
+        case memoryRSSKB = "memory_rss_kb"
+    }
+}
+
+struct DetailDNS: Decodable {
+    let mode: String?
+    let china: [String]
+    let trust: [String]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = flexString(c, .mode)
+        china = Self.decodeList(c, .china, .chinaDNS)
+        trust = Self.decodeList(c, .trust, .trustDNS)
+    }
+
+    /// 列表元素可能是字符串，也可能是对象（取 address/name/value/server）
+    private static func decodeList(
+        _ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys, _ altKey: CodingKeys
+    ) -> [String] {
+        for k in [key, altKey] {
+            let list = flexStringArray(c, k)
+            if !list.isEmpty { return list }
+            if let objs = try? c.decode([DNSEntry].self, forKey: k), !objs.isEmpty {
+                return objs.map(\.display)
+            }
+        }
+        return []
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode, china, trust
+        case chinaDNS = "china_dns"
+        case trustDNS = "trust_dns"
+    }
+}
+
+struct DetailNodes: Decodable {
+    let total: Int?
+    /// 当前节点名（接口可能给对象 {id,name}、名字串或 id）
+    let currentName: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = flexInt(c, .total) ?? flexInt(c, .count)
+        if let obj = try? c.decode(CurrentNode.self, forKey: .current), !obj.name.isEmpty {
+            currentName = obj.name
+        } else {
+            currentName = flexString(c, .current) ?? flexString(c, .currentName)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case total, count, current
+        case currentName = "current_name"
+    }
+}
+
+struct DetailShunt: Decodable {
+    /// rules / device_groups 接口可能给条数，也可能给数组——统一成条数
+    let ruleCount: Int?
+    let deviceGroupCount: Int?
+    let fallbackName: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let n = flexInt(c, .rules) ?? flexInt(c, .ruleCount) {
+            ruleCount = n
+        } else if let list = try? c.decode([ShuntRule].self, forKey: .rules) {
+            ruleCount = list.count
+        } else {
+            ruleCount = nil
+        }
+        if let n = flexInt(c, .deviceGroups) ?? flexInt(c, .deviceGroupCount) {
+            deviceGroupCount = n
+        } else if let list = try? c.decode([DeviceGroup].self, forKey: .deviceGroups) {
+            deviceGroupCount = list.count
+        } else {
+            deviceGroupCount = nil
+        }
+        if let obj = try? c.decode(ShuntTarget.self, forKey: .fallback) {
+            fallbackName = obj.displayName
+        } else {
+            fallbackName = flexString(c, .fallback)
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case rules, fallback
+        case ruleCount = "rule_count"
+        case deviceGroups = "device_groups"
+        case deviceGroupCount = "device_group_count"
+    }
+}
+
+struct DetailPort: Decodable, Identifiable {
+    let port: Int
+    let proto: String
+    let process: String
+    let listening: Bool
+
+    var id: String { "\(port)-\(proto)-\(process)" }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        port = flexInt(c, .port) ?? 0
+        proto = flexString(c, .proto) ?? flexString(c, .protoAlt) ?? ""
+        process = flexString(c, .process) ?? flexString(c, .name) ?? ""
+        listening = flexBool(c, .listening) ?? false
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case port, proto, process, listening
+        case protoAlt = "protocol"
+    }
+}
+
+struct DetailCheck: Decodable, Identifiable {
+    let name: String
+    let ok: Bool
+    let detail: String
+
+    var id: String { "\(name)|\(detail)" }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = flexString(c, .name) ?? flexString(c, .label) ?? "检查项"
+        ok = flexBool(c, .ok) ?? flexBool(c, .passed) ?? false
+        detail = flexString(c, .detail) ?? flexString(c, .message) ?? ""
+    }
+
+    enum CodingKeys: String, CodingKey { case name, label, ok, passed, detail, message }
+}
+
+/// 设置值：bool / 数字 / 字符串都可能，保留原始类型提交回去
+enum SettingValue: Decodable, Equatable {
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+
+    var boolValue: Bool {
+        switch self {
+        case .bool(let b): return b
+        case .number(let n): return n != 0
+        case .string(let s):
+            return ["true", "1", "yes", "on"].contains(s.lowercased())
+        }
+    }
+
+    /// 选择器匹配用的规范化字符串
+    var stringValue: String {
+        switch self {
+        case .bool(let b): return b ? "true" : "false"
+        case .number(let n):
+            return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
+        case .string(let s): return s
+        }
+    }
+
+    /// 提交给接口的 JSON 值（保持原始类型）
+    var jsonValue: Any {
+        switch self {
+        case .bool(let b): return b
+        case .number(let n):
+            return n == n.rounded() && abs(n) < 1e15 ? Int64(n) : n
+        case .string(let s): return s
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let b = try? c.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? c.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? c.decode(String.self) {
+            self = .string(s)
+        } else {
+            self = .string("")
+        }
+    }
+}
+
+struct SettingOption: Decodable, Identifiable, Equatable {
+    let value: SettingValue
+    let label: String
+
+    var id: String { "\(value.stringValue)|\(label)" }
+
+    init(from decoder: Decoder) throws {
+        // 选项可能是对象 {value,label}，也可能就是一个裸值
+        if let c = try? decoder.container(keyedBy: CodingKeys.self),
+           let v = try? c.decode(SettingValue.self, forKey: .value) {
+            value = v
+            label = flexString(c, .label) ?? flexString(c, .name) ?? v.stringValue
+        } else {
+            let v = try SettingValue(from: decoder)
+            value = v
+            label = v.stringValue
+        }
+    }
+
+    enum CodingKeys: String, CodingKey { case value, label, name }
+}
+
+/// GET /api/settings 的一项附加功能
+struct RemoteSetting: Decodable, Identifiable, Equatable {
+    let key: String
+    let label: String
+    var value: SettingValue
+    let type: String
+    let options: [SettingOption]
+    /// "hot" 热重载 / "restart" 需重启插件（接口 apply_kind，缺失按 hot）
+    let applyKind: String
+
+    var id: String { key }
+    var needsRestart: Bool { applyKind == "restart" }
+
+    var isToggle: Bool {
+        if ["bool", "boolean", "switch", "toggle"].contains(type) { return true }
+        if case .bool = value, options.isEmpty { return true }
+        return false
+    }
+
+    var isPicker: Bool {
+        if !options.isEmpty { return true }
+        return ["select", "enum", "picker", "choice", "dropdown"].contains(type)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = flexID(c, .key) ?? UUID().uuidString
+        label = flexString(c, .label) ?? flexString(c, .name) ?? key
+        value = (try? c.decodeIfPresent(SettingValue.self, forKey: .value)) ?? .string("")
+        type = (flexString(c, .type) ?? "").lowercased()
+        options = ((try? c.decodeIfPresent([SettingOption].self, forKey: .options)) ?? nil) ?? []
+        let rawKind = (flexString(c, .applyKind) ?? "").lowercased()
+        applyKind = rawKind == "restart" ? "restart" : "hot"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case key, label, name, value, type, options
+        case applyKind = "apply_kind"
+    }
+}
+
+struct RemoteSettingsResponse: Decodable {
+    let settings: [RemoteSetting]
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        settings = ((try? c.decodeIfPresent([RemoteSetting].self, forKey: .settings)) ?? nil) ?? []
+    }
+
+    enum CodingKeys: String, CodingKey { case settings }
 }

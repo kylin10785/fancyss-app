@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// 分流页：仿 fancyss 3.7.0 高级分流页
-/// 顶部状态条 → 设备分流组 → 剩余主机（gate + 规则列表）→ 兜底 → DNS。
+/// 顶部状态条 → 设备分流组 → 剩余主机（gate + 规则列表）→ 兜底 → 分流检测 → DNS。
 /// 整页用 List：规则行左滑删除/复制、编辑模式拖动排序、下拉刷新。
+/// 所有改动先进入本地待保存草稿，底部悬浮条「保存并应用」一次批量提交；
+/// 有草稿时下拉刷新不覆盖草稿。
 struct ShuntView: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var vm: AppViewModel
@@ -12,8 +14,9 @@ struct ShuntView: View {
     @State private var addingRule = false
     @State private var ruleToDelete: ShuntRule?
     @State private var showFallbackPicker = false
+    @State private var checkInput = ""
 
-    private var rules: [ShuntRule] { vm.shunt?.rules ?? [] }
+    private var rules: [ShuntRule] { vm.displayRules }
 
     var body: some View {
         NavigationStack {
@@ -26,6 +29,7 @@ struct ShuntView: View {
                 deviceGroupsSection
                 remainingSection
                 fallbackSection
+                checkSection
                 dnsSection
             }
             .listStyle(.insetGrouped)
@@ -48,7 +52,7 @@ struct ShuntView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
-                    .disabled(vm.busyMessage != nil || vm.shunt == nil)
+                    .disabled(vm.isDraftBusy || vm.shunt == nil)
                     .accessibilityLabel("添加规则")
                     Button {
                         Task { await vm.refreshShunt(using: settings.client) }
@@ -58,6 +62,11 @@ struct ShuntView: View {
                     .accessibilityLabel("刷新")
                 }
             }
+            .safeAreaInset(edge: .bottom) { draftBar }
+            .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                       value: vm.draftChangeCount)
+            .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                       value: vm.applyPhase)
             .refreshable { await vm.refreshShunt(using: settings.client) }
             .task { await vm.refreshShunt(using: settings.client) }
             .sheet(item: $editingRule) { rule in
@@ -66,7 +75,8 @@ struct ShuntView: View {
                     presets: vm.shunt?.presets ?? [],
                     options: targetOptions()
                 ) { draft in
-                    await vm.shuntUpdateRule(rule: rule, draft: draft, using: settings.client)
+                    vm.draftUpdateRule(rule: rule, draft: draft,
+                                       targetName: targetName(for: draft.targetID))
                 }
             }
             .sheet(isPresented: $addingRule) {
@@ -75,19 +85,18 @@ struct ShuntView: View {
                     presets: vm.shunt?.presets ?? [],
                     options: targetOptions()
                 ) { draft in
-                    await vm.shuntAddRule(draft, using: settings.client)
+                    vm.draftAddRule(draft, targetName: targetName(for: draft.targetID))
                 }
             }
             .sheet(isPresented: $showFallbackPicker) {
                 NodePickerView(
                     title: "兜底节点",
                     options: targetOptions(),
-                    currentID: vm.shunt?.fallback?.id
+                    currentID: vm.displayFallback?.id
                 ) { nodeID, nodeName in
                     showFallbackPicker = false
-                    Task {
-                        await vm.shuntSetFallback(nodeID: nodeID,
-                                                  nodeName: nodeName, using: settings.client)
+                    withAnimation {
+                        vm.draftSetFallback(nodeID: nodeID, nodeName: nodeName)
                     }
                 }
             }
@@ -102,13 +111,88 @@ struct ShuntView: View {
                 if let rule = ruleToDelete {
                     Button("删除「\(rule.name)」", role: .destructive) {
                         ruleToDelete = nil
-                        Task { await vm.shuntDeleteRule(rule, using: settings.client) }
+                        withAnimation { vm.draftDeleteRule(rule) }
                     }
                 }
                 Button("取消", role: .cancel) { ruleToDelete = nil }
             } message: {
-                Text("删除后不可恢复，命中的流量会走后面的规则或兜底")
+                Text("删除先进入待保存草稿，保存并应用后生效；保存前点「放弃」可恢复。生效后命中的流量会走后面的规则或兜底。")
             }
+            .alert(
+                "保存失败",
+                isPresented: Binding(
+                    get: { vm.applyError != nil },
+                    set: { if !$0 { vm.applyError = nil } }
+                )
+            ) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("\(vm.applyError ?? "")\n\n改动已保留在待保存草稿中，可以改好后重新保存。")
+            }
+        }
+    }
+
+    // MARK: - 待保存悬浮条
+
+    /// 有草稿改动或保存动画进行中时显示：
+    /// 待保存（放弃 / 保存并应用·保存并重启）→ 转圈（热重载/重启）→ 打勾 → 消失
+    @ViewBuilder
+    private var draftBar: some View {
+        if vm.applyPhase != .idle || vm.draftChangeCount > 0 {
+            HStack(spacing: 12) {
+                switch vm.applyPhase {
+                case .applying(let restart):
+                    ProgressView().controlSize(.small)
+                    Text(restart ? "正在重启插件…" : "正在热重载…")
+                        .font(.subheadline.weight(.medium))
+                    Spacer(minLength: 0)
+                case .restarting:
+                    ProgressView().controlSize(.small)
+                    Text("正在重启插件…")
+                        .font(.subheadline.weight(.medium))
+                    Spacer(minLength: 0)
+                case .succeeded(let message):
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(Color.fancyAccent)
+                        .symbolEffect(.bounce, value: vm.applyPhase)
+                        .transition(.scale.combined(with: .opacity))
+                    Text(message)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                case .idle:
+                    Button("放弃") {
+                        withAnimation { vm.discardDraft() }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                    Button {
+                        Task { await vm.applyDraft(using: settings.client) }
+                    } label: {
+                        Text(vm.draftNeedsRestart
+                             ? "保存并重启（\(vm.draftChangeCount) 处改动）"
+                             : "保存并应用（\(vm.draftChangeCount) 处改动）")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.black)
+                            .contentTransition(.numericText())
+                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .background(Color.fancyAccent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glassCard(cornerRadius: 20,
+                       tint: Color.fancyCard.opacity(0.65),
+                       fallback: Color.fancyCard)
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -128,6 +212,10 @@ struct ShuntView: View {
         }
         var seen = Set<String>()
         return options.filter { seen.insert($0.id).inserted }
+    }
+
+    private func targetName(for id: String) -> String {
+        targetOptions().first { $0.id == id }?.name ?? id
     }
 
     // MARK: - 顶部状态条
@@ -169,7 +257,7 @@ struct ShuntView: View {
     private var trafficSubText: String? {
         guard let summary = vm.shunt?.summary,
               summary.totalUplink != nil || summary.totalDownlink != nil else { return nil }
-        return "↑\(formatBytes(summary.totalUplink)) ↓\(formatBytes(summary.totalDownlink))"
+        return "↑\(formatBytesCompact(summary.totalUplink)) ↓\(formatBytesCompact(summary.totalDownlink))"
     }
 
     private var xrayMemoryText: String {
@@ -278,7 +366,7 @@ struct ShuntView: View {
             if !group.rules.isEmpty {
                 Divider()
                 ForEach(Array(group.rules.enumerated()), id: \.element.id) { index, rule in
-                    HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
                         Text("\(index + 1)")
                             .font(.caption.bold())
                             .foregroundStyle(Color.fancyAccent)
@@ -288,13 +376,13 @@ struct ShuntView: View {
                             Text(rule.name)
                                 .font(.subheadline)
                                 .lineLimit(1)
-                            Text("\(rule.matchSummary) → \(rule.target.displayName)")
+                            Text(rule.matchSummary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                            targetLine(rule.target)
                         }
-                        Spacer()
-                        targetStats(rule.target)
+                        Spacer(minLength: 0)
                         if !rule.enabled {
                             Image(systemName: "pause.circle.fill")
                                 .foregroundStyle(.orange)
@@ -336,45 +424,52 @@ struct ShuntView: View {
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
+                            .disabled(vm.isDraftBusy)
                             Button {
-                                guard vm.busyMessage == nil else { return }
-                                Task { await vm.shuntCopyRule(rule, using: settings.client) }
+                                withAnimation { vm.draftCopyRule(rule) }
                             } label: {
                                 Label("复制", systemImage: "doc.on.doc")
                             }
                             .tint(.fancyAccent)
+                            .disabled(vm.isDraftBusy)
                         }
                         .swipeActions(edge: .leading, allowsFullSwipe: false) {
                             Button {
-                                guard vm.busyMessage == nil else { return }
-                                Task {
-                                    await vm.shuntToggle(rule: rule, enabled: !rule.enabled,
-                                                         using: settings.client)
+                                withAnimation {
+                                    vm.draftToggle(rule: rule, enabled: !rule.enabled)
                                 }
                             } label: {
                                 Label(rule.enabled ? "暂停" : "启用",
                                       systemImage: rule.enabled ? "pause.circle" : "play.circle")
                             }
                             .tint(.orange)
+                            .disabled(vm.isDraftBusy)
                         }
                 }
                 .onMove { source, destination in
                     var reordered = rules
                     reordered.move(fromOffsets: source, toOffset: destination)
-                    Task { await vm.shuntReorderRules(reordered, using: settings.client) }
+                    vm.draftReorderRules(reordered)
                 }
             }
 
+            // 添加规则：固定高度 50、文字垂直居中，玻璃卡背景 + accent tint
+            // （不用 glassProminent，它会把按钮撑成巨大胶囊且文字偏下）
             Button {
                 addingRule = true
             } label: {
                 Label("添加规则", systemImage: "plus.circle.fill")
                     .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 30)
-                    .padding(.vertical, 12)
+                    .foregroundStyle(Color.fancyAccent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .contentShape(RoundedRectangle(cornerRadius: 14))
             }
-            .glassButton(prominent: true)
-            .disabled(vm.busyMessage != nil || vm.shunt == nil)
+            .buttonStyle(.plain)
+            .glassCard(cornerRadius: 14,
+                       tint: Color.fancyAccent.opacity(0.18),
+                       fallback: Color.fancyAccent.opacity(0.15))
+            .disabled(vm.isDraftBusy || vm.shunt == nil)
             .cardRow()
         }
     }
@@ -385,9 +480,12 @@ struct ShuntView: View {
                 Text("剩余主机")
                     .font(.headline)
                 pill("Xray 分流", color: .fancyAccent)
-                pill("\(vm.shunt?.remaining?.ruleCount ?? rules.count) 条规则", color: .gray)
+                pill("\(rules.count) 条规则", color: .gray)
+                if vm.draftChangeCount > 0 {
+                    pill("待保存 \(vm.draftChangeCount) 处", color: .orange)
+                }
                 Spacer()
-                Text("兜底 \(vm.shunt?.fallback?.displayName ?? "主节点")")
+                Text("兜底 \(vm.displayFallback?.displayName ?? "主节点")")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -453,38 +551,32 @@ struct ShuntView: View {
                             if !rule.enabled {
                                 pill("已暂停", color: .orange)
                             }
+                            if rule.isLocalNew {
+                                pill("未保存", color: .orange)
+                            }
                         }
                         Text(matchDetailText(rule))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.turn.down.right")
-                                .font(.caption2)
-                                .foregroundStyle(Color.fancyAccent)
-                            Text(rule.target.displayName)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Color.fancyAccent)
-                                .lineLimit(1)
-                            targetStats(rule.target)
-                        }
+                        targetLine(rule.target)
                     }
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(editMode.isEditing)
+            .disabled(editMode.isEditing || vm.isDraftBusy)
 
             Toggle("", isOn: Binding(
                 get: { rule.enabled },
                 set: { newValue in
-                    Task { await vm.shuntToggle(rule: rule, enabled: newValue, using: settings.client) }
+                    withAnimation { vm.draftToggle(rule: rule, enabled: newValue) }
                 }
             ))
             .labelsHidden()
             .tint(.fancyAccent)
-            .disabled(vm.busyMessage != nil || editMode.isEditing)
+            .disabled(vm.isDraftBusy || editMode.isEditing)
         }
         .padding(14)
         .glassCard(cornerRadius: 14)
@@ -498,20 +590,40 @@ struct ShuntView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 出站上下行流量 + 延迟（接口没给就不显示）
+    /// 出站行：出站名优先完整显示（layoutPriority + 可微缩），
+    /// 流量用紧凑格式（8.04K/31K）靠右，不再挤截出站名
+    private func targetLine(_ target: ShuntTarget) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.caption2)
+                .foregroundStyle(Color.fancyAccent)
+            Text(target.displayName)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.fancyAccent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .layoutPriority(1)
+            Spacer(minLength: 6)
+            targetStats(target)
+        }
+    }
+
+    /// 出站上下行流量（紧凑格式）+ 延迟（接口没给就不显示）
     @ViewBuilder
     private func targetStats(_ target: ShuntTarget) -> some View {
         if target.uplink != nil || target.downlink != nil {
-            Text("↑\(formatBytes(target.uplink)) ↓\(formatBytes(target.downlink))")
+            Text("↑\(formatBytesCompact(target.uplink)) ↓\(formatBytesCompact(target.downlink))")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         if let ms = target.latencyMs {
             Text("\(ms) ms")
                 .font(.caption.bold())
                 .foregroundStyle(latencyColor(ms))
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -530,12 +642,14 @@ struct ShuntView: View {
                         Text("剩余流量")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(vm.shunt?.fallback?.displayName ?? "—")
+                        Text(vm.displayFallback?.displayName ?? "—")
                             .font(.body.weight(.semibold))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(1)
                     }
-                    Spacer()
-                    if let fallback = vm.shunt?.fallback {
+                    Spacer(minLength: 6)
+                    if let fallback = vm.displayFallback {
                         targetStats(fallback)
                     }
                     Image(systemName: "chevron.up.chevron.down")
@@ -547,10 +661,136 @@ struct ShuntView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(vm.busyMessage != nil || vm.shunt == nil)
+            .disabled(vm.isDraftBusy || vm.shunt == nil)
             .cardRow()
         } header: {
             sectionHeader("兜底")
+        }
+    }
+
+    // MARK: - 分流检测
+
+    @ViewBuilder
+    private var checkSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    TextField("输入域名，如 www.google.com", text: $checkInput)
+                        .font(.subheadline)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                        .onSubmit { runCheck() }
+                        .padding(.horizontal, 12)
+                        .frame(height: 40)
+                        .background(Color.primary.opacity(0.06),
+                                    in: RoundedRectangle(cornerRadius: 10))
+                    Button {
+                        runCheck()
+                    } label: {
+                        if vm.isCheckingDomain {
+                            ProgressView().controlSize(.small)
+                                .frame(width: 52, height: 40)
+                        } else {
+                            Text("检测")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.black)
+                                .frame(width: 52, height: 40)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .background(Color.fancyAccent, in: RoundedRectangle(cornerRadius: 10))
+                    .disabled(vm.isCheckingDomain
+                              || checkInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+
+                if let error = vm.checkError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+
+                if let result = vm.checkResult {
+                    Divider()
+                    checkResultRows(result)
+                }
+
+                if !vm.checkHistory.isEmpty {
+                    Divider()
+                    HStack(spacing: 6) {
+                        Text("最近")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("清除") { vm.clearCheckHistory() }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(vm.checkHistory, id: \.self) { domain in
+                                Button(domain) {
+                                    checkInput = domain
+                                    runCheck()
+                                }
+                                .font(.caption)
+                                .foregroundStyle(Color.fancyAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.fancyAccent.opacity(0.12), in: Capsule())
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard(cornerRadius: 14)
+            .cardRow()
+        } header: {
+            sectionHeader("分流检测")
+        }
+    }
+
+    private func runCheck() {
+        let input = checkInput
+        Task { await vm.checkDomain(input, using: settings.client) }
+    }
+
+    @ViewBuilder
+    private func checkResultRows(_ result: ShuntCheckResponse) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            checkRow(label: "域名", value: result.domain.isEmpty ? checkInput : result.domain)
+            if let matched = result.matched {
+                checkRow(label: "命中规则",
+                         value: matched.ruleName.isEmpty ? "规则 \(matched.ruleID)" : matched.ruleName)
+            } else {
+                checkRow(label: "命中规则", value: "未命中（走兜底）")
+            }
+            if let target = result.target {
+                checkRow(label: "出站", value: target.displayName, accent: true)
+            }
+            if !result.via.isEmpty {
+                checkRow(label: "路径", value: result.via)
+            }
+            if !result.note.isEmpty {
+                checkRow(label: "说明", value: result.note)
+            }
+        }
+    }
+
+    private func checkRow(label: String, value: String, accent: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 56, alignment: .leading)
+            Text(value)
+                .font(.subheadline.weight(accent ? .semibold : .regular))
+                .foregroundStyle(accent ? Color.fancyAccent : Color.primary)
         }
     }
 

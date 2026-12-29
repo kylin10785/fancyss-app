@@ -135,6 +135,11 @@ struct APIClient {
         return resp.ok
     }
 
+    /// GET /api/detail：版本 / 运行时长 / 进程端口 / 诊断 checks
+    func detail() async throws -> DetailResponse {
+        try await perform(try makeRequest(path: "/api/detail", timeout: 15))
+    }
+
     // MARK: - 测速
 
     func ping(id: String) async throws -> PingResponse {
@@ -147,90 +152,51 @@ struct APIClient {
             try makeRequest(path: "/api/pingall", method: "POST", body: [:], timeout: 60))
     }
 
-    // MARK: - 分流 / DNS / 日志 / 流量
+    // MARK: - 分流（v1.2.0：本地草稿 + 一次批量 apply）
 
     func shunt() async throws -> ShuntResponse {
         try await perform(try makeRequest(path: "/api/shunt"))
     }
 
-    func shuntSetTarget(ruleID: String, nodeID: String) async throws {
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/target", method: "POST",
-                            body: ["rule_id": idValue(ruleID), "node_id": idValue(nodeID)],
-                            timeout: 20))
-    }
-
-    func shuntToggle(ruleID: String, enabled: Bool) async throws {
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/toggle", method: "POST",
-                            body: ["rule_id": idValue(ruleID), "enabled": enabled],
-                            timeout: 20))
-    }
-
-    func shuntSetFallback(nodeID: String) async throws {
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/fallback", method: "POST",
-                            body: ["node_id": idValue(nodeID)], timeout: 20))
-    }
-
-    // MARK: - 分流规则 CRUD（v1.1.0）
-
-    /// 草稿 → 请求体。只发与匹配方式相关的字段，避免把另一侧数据冲掉；
-    /// protocol / port 始终发送（含空值），这样清空操作能生效。
-    private func ruleBody(_ draft: ShuntRuleDraft) -> [String: Any] {
+    /// 草稿规则 → apply 请求体的一项。本地新建/复制的规则不带 id，
+    /// 服务端按新规则创建；其余字段全量发送（含空值），清空操作能生效。
+    private func applyRuleBody(_ rule: ShuntRule) -> [String: Any] {
         var body: [String: Any] = [
-            "name": draft.name,
-            "match_type": draft.matchType,
-            "protocol": draft.protocols,
-            "network": draft.network,
-            "port": draft.port,
-            "target_id": idValue(draft.targetID),
+            "name": rule.name,
+            "enabled": rule.enabled,
+            "match_type": rule.matchType,
+            "custom_domains": rule.customDomains,
+            "custom_ips": rule.customIPs,
+            "protocol": rule.protocols,
+            "network": rule.network,
+            "port": rule.port,
+            "target_id": idValue(rule.target.id),
         ]
-        if draft.matchType == "preset" {
-            if let presetID = draft.presetID, !presetID.isEmpty {
-                body["preset_id"] = presetID
-            }
-        } else {
-            body["custom_domains"] = draft.customDomains
-            body["custom_ips"] = draft.customIPs
+        if !rule.isLocalNew {
+            body["id"] = idValue(rule.id)
         }
-        if let scope = draft.scope, !scope.isEmpty {
-            body["scope"] = scope
+        if rule.matchType == "preset", let presetID = rule.presetID, !presetID.isEmpty {
+            body["preset_id"] = presetID
         }
         return body
     }
 
-    func shuntAddRule(_ draft: ShuntRuleDraft) async throws {
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/rule/add", method: "POST",
-                            body: ruleBody(draft), timeout: 20))
+    /// POST /api/shunt/apply：整表规则（数组顺序即规则顺序）+ 兜底出站一次提交。
+    /// 返回 apply:"hot" 热重载 / "restart" 全重启 / "none" 无变化。
+    func shuntApply(rules: [ShuntRule], fallbackTargetID: String) async throws -> ApplyResponse {
+        let body: [String: Any] = [
+            "rules": rules.map { applyRuleBody($0) },
+            "fallback_target_id": idValue(fallbackTargetID),
+        ]
+        return try await perform(
+            try makeRequest(path: "/api/shunt/apply", method: "POST", body: body, timeout: 45))
     }
 
-    func shuntUpdateRule(ruleID: String, draft: ShuntRuleDraft) async throws {
-        var body = ruleBody(draft)
-        body["rule_id"] = idValue(ruleID)
-        body.removeValue(forKey: "scope") // update 接口不收 scope
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/rule/update", method: "POST",
-                            body: body, timeout: 20))
-    }
-
-    func shuntDeleteRule(ruleID: String) async throws {
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/rule/delete", method: "POST",
-                            body: ["rule_id": idValue(ruleID)], timeout: 20))
-    }
-
-    func shuntCopyRule(ruleID: String) async throws {
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/rule/copy", method: "POST",
-                            body: ["rule_id": idValue(ruleID)], timeout: 20))
-    }
-
-    func shuntReorderRules(scope: String, ruleIDs: [String]) async throws {
-        let _: OKResponse = try await perform(
-            try makeRequest(path: "/api/shunt/rule/reorder", method: "POST",
-                            body: ["scope": scope, "rule_ids": ruleIDs], timeout: 20))
+    /// POST /api/shunt/check：域名会命中哪条规则 / 走哪个出站
+    func shuntCheck(domain: String) async throws -> ShuntCheckResponse {
+        try await perform(
+            try makeRequest(path: "/api/shunt/check", method: "POST",
+                            body: ["domain": domain], timeout: 15))
     }
 
     func dns() async throws -> DNSResponse {
@@ -245,6 +211,21 @@ struct APIClient {
 
     func traffic() async throws -> TrafficResponse {
         try await perform(try makeRequest(path: "/api/traffic"))
+    }
+
+    // MARK: - 附加功能设置
+
+    func remoteSettings() async throws -> [RemoteSetting] {
+        let resp: RemoteSettingsResponse = try await perform(
+            try makeRequest(path: "/api/settings", timeout: 15))
+        return resp.settings
+    }
+
+    /// POST /api/settings {key,value}，value 保持接口原始类型（bool/数字/字符串）
+    func updateRemoteSetting(key: String, value: Any) async throws -> ApplyResponse {
+        try await perform(
+            try makeRequest(path: "/api/settings", method: "POST",
+                            body: ["key": key, "value": value], timeout: 45))
     }
 
     // MARK: - 维护

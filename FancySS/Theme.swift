@@ -84,3 +84,38 @@ struct ToastView: View {
         .shadow(radius: 6)
     }
 }
+
+/// 紧凑流量格式：8.04K / 31K / 1.20M，规则行里给行宽让路、出站名不被截断
+func formatBytesCompact(_ bytes: Int64?) -> String {
+    guard let bytes else { return "—" }
+    if bytes < 1024 { return "\(bytes)B" }
+    let units = ["K", "M", "G", "T"]
+    var value = Double(bytes) / 1024
+    var idx = 0
+    while value >= 1024 && idx < units.count - 1 {
+        value /= 1024
+        idx += 1
+    }
+    let text: String
+    if value < 10 {
+        text = String(format: "%.2f", value)
+    } else if value < 100 {
+        let one = String(format: "%.1f", value)
+        text = one.hasSuffix(".0") ? String(one.dropLast(2)) : one
+    } else {
+        text = String(format: "%.0f", value)
+    }
+    return text + units[idx]
+}
+
+/// 运行时长：3 天 4 小时 / 5 小时 12 分 / 45 分 / 30 秒
+func formatUptime(_ seconds: Int64?) -> String {
+    guard let seconds, seconds >= 0 else { return "—" }
+    let days = seconds / 86400
+    let hours = (seconds % 86400) / 3600
+    let minutes = (seconds % 3600) / 60
+    if days > 0 { return "\(days) 天 \(hours) 小时" }
+    if hours > 0 { return "\(hours) 小时 \(minutes) 分" }
+    if minutes > 0 { return "\(minutes) 分" }
+    return "\(seconds) 秒"
+}

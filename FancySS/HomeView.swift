@@ -15,6 +15,7 @@ struct HomeView: View {
                         ErrorBanner(message: error)
                     }
                     trafficCard
+                    detailLink
                     actionsCard
                 }
                 .padding(16)
@@ -137,6 +138,33 @@ struct HomeView: View {
         }
         .padding(14)
         .glassCard(cornerRadius: 16)
+    }
+
+    private var detailLink: some View {
+        NavigationLink {
+            DetailView(settings: settings, vm: vm)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "list.bullet.clipboard")
+                    .foregroundStyle(Color.fancyAccent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("详细状态")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("诊断检查 · 进程端口 · 版本与运行时长")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(16)
+            .glassCard(cornerRadius: 16)
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
     }
 
     private var actionsCard: some View {
