@@ -7,10 +7,19 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # 液态玻璃 glassEffect 需要 Xcode 26 / iOS 26 SDK（macos-26 runner 自带）；
+      # 代码里另有 #if compiler(>=6.2) 条件编译，旧 Xcode 也能编（走回退样式）。
+      # 先打印版本，runner/Xcode 对不上时一眼能看出来。
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          swift --version
+          xcodebuild -showsdks | grep -i iphoneos || true
 
       - name: Install XcodeGen
         run: brew install xcodegen
