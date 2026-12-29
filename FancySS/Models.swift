@@ -983,7 +983,7 @@ struct DetailPort: Decodable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case port, proto, process, listening
+        case port, proto, process, listening, name
         case protoAlt = "protocol"
     }
 }
