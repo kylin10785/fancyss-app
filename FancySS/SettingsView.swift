@@ -8,6 +8,8 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearanceRaw = AppearanceMode.system.rawValue
     /// 待确认的需重启改动（apply_kind=restart 的开关/选择器改动前先弹确认）
     @State private var pendingRestartChange: PendingSettingChange?
+    /// 附加功能分组展开状态：默认只展开常用组（代理行为）
+    @State private var expandedGroups: Set<String> = ["proxy"]
 
     private struct PendingSettingChange {
         let setting: RemoteSetting
@@ -53,11 +55,6 @@ struct SettingsView: View {
                         ListsView(settings: settings, vm: vm)
                     } label: {
                         Label("黑白名单", systemImage: "list.bullet.rectangle")
-                    }
-                    NavigationLink {
-                        GroupsView(settings: settings, vm: vm)
-                    } label: {
-                        Label("虚拟节点", systemImage: "square.stack.3d.up")
                     }
                     NavigationLink {
                         UpdateView(settings: settings, vm: vm)
@@ -127,14 +124,155 @@ struct SettingsView: View {
                 Text("接口未返回附加功能")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(vm.remoteSettings) { setting in
-                    settingRow(setting)
+                ForEach(settingGroups) { group in
+                    DisclosureGroup(
+                        isExpanded: Binding(
+                            get: { expandedGroups.contains(group.id) },
+                            set: { expanded in
+                                if expanded {
+                                    expandedGroups.insert(group.id)
+                                } else {
+                                    expandedGroups.remove(group.id)
+                                }
+                            }
+                        )
+                    ) {
+                        ForEach(group.settings) { setting in
+                            settingRow(setting)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(group.title)
+                                .font(.subheadline.weight(.semibold))
+                            Text(groupSummary(group))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                 }
             }
         } header: {
             Text("附加功能")
         } footer: {
             Text("附加功能改动立即提交到路由器：热重载项直接生效，标注「需重启」的项目会先确认、应用时重启插件。")
+        }
+    }
+
+    // MARK: - 附加功能分组 + 子项显隐
+    //
+    // 29 项一长串太啰嗦：按用途分四组折叠，默认只展开代理行为；
+    // 定时类子项只在当前模式相关时显示（模式=禁用整组子项隐藏）。
+
+    private struct SettingGroup: Identifiable {
+        let id: String
+        let title: String
+        let settings: [RemoteSetting]
+    }
+
+    private static let groupKeys: [(id: String, title: String, keys: [String])] = [
+        ("proxy", "代理行为", [
+            "ss_basic_udpall", "ss_basic_block_quic", "ss_basic_proxy_ipv6",
+            "ss_basic_dns_hijack", "ss_basic_proxy_newb", "ss_basic_node_ipv4_only",
+        ]),
+        ("dns", "DNS", [
+            "ss_basic_block_resov", "ss_basic_add_ispdns",
+        ]),
+        ("status", "状态检测", [
+            "ss_basic_status_bg", "ss_basic_interval",
+        ]),
+        ("cron", "定时任务", [
+            "ss_reboot_check", "ss_basic_time_hour", "ss_basic_time_min",
+            "ss_basic_week", "ss_basic_day", "ss_basic_inter_pre",
+            "ss_basic_inter_min", "ss_basic_inter_hour", "ss_basic_inter_day",
+            "ss_basic_node_update", "ss_basic_node_update_day",
+            "ss_basic_node_update_hr",
+            "ss_basic_rule_update", "ss_basic_rule_update_time",
+            "ss_basic_rule_update_min", "ss_basic_rule_update_week",
+            "ss_basic_rule_update_day",
+            "ss_basic_lt_cru_opts", "ss_basic_lt_cru_time",
+        ]),
+    ]
+
+    private func settingValue(_ key: String) -> String {
+        vm.remoteSettings.first { $0.key == key }?.value.stringValue ?? ""
+    }
+
+    /// 子项是否与当前模式相关（不相关直接隐藏，不占行）
+    private func isSettingVisible(_ key: String) -> Bool {
+        // 定时重启：0 禁用 / 1 每天 / 2 每周 / 3 每月 / 4 每隔 / 5 自定义小时
+        let rebootMode = settingValue("ss_reboot_check")
+        switch key {
+        case "ss_basic_time_hour", "ss_basic_time_min":
+            return ["1", "2", "3", "5"].contains(rebootMode)
+        case "ss_basic_week":
+            return rebootMode == "2"
+        case "ss_basic_day":
+            return rebootMode == "3"
+        case "ss_basic_inter_pre":
+            return rebootMode == "4"
+        case "ss_basic_inter_min":
+            return rebootMode == "4" && settingValue("ss_basic_inter_pre") == "1"
+        case "ss_basic_inter_hour":
+            return rebootMode == "4" && settingValue("ss_basic_inter_pre") == "2"
+        case "ss_basic_inter_day":
+            return rebootMode == "4" && settingValue("ss_basic_inter_pre") == "3"
+        case "ss_basic_node_update_day", "ss_basic_node_update_hr":
+            return settingValue("ss_basic_node_update") == "1"
+        case "ss_basic_rule_update_time", "ss_basic_rule_update_min":
+            return ["1", "2", "3", "4", "5"].contains(settingValue("ss_basic_rule_update"))
+        case "ss_basic_rule_update_week":
+            return settingValue("ss_basic_rule_update") == "2"
+        case "ss_basic_rule_update_day":
+            return settingValue("ss_basic_rule_update") == "3"
+        case "ss_basic_lt_cru_time":
+            return settingValue("ss_basic_lt_cru_opts") == "1"
+        case "ss_basic_interval":
+            return settingValue("ss_basic_status_bg") == "1"
+        default:
+            return true
+        }
+    }
+
+    private var settingGroups: [SettingGroup] {
+        let byKey = Dictionary(uniqueKeysWithValues: vm.remoteSettings.map { ($0.key, $0) })
+        var used: Set<String> = []
+        var groups: [SettingGroup] = []
+        for def in Self.groupKeys {
+            let items = def.keys.compactMap { byKey[$0] }
+                .filter { isSettingVisible($0.key) }
+            used.formUnion(def.keys)
+            if !items.isEmpty {
+                groups.append(SettingGroup(id: def.id, title: def.title, settings: items))
+            }
+        }
+        // 接口将来新增的未知项兜底进「其他」，不丢
+        let rest = vm.remoteSettings.filter { !used.contains($0.key) }
+        if !rest.isEmpty {
+            groups.append(SettingGroup(id: "other", title: "其他", settings: rest))
+        }
+        return groups
+    }
+
+    /// 折叠时一行摘要：开着的项 / 定时模式
+    private func groupSummary(_ group: SettingGroup) -> String {
+        switch group.id {
+        case "cron":
+            var parts: [String] = []
+            if settingValue("ss_reboot_check") != "0",
+               !settingValue("ss_reboot_check").isEmpty {
+                parts.append("定时重启")
+            }
+            if settingValue("ss_basic_node_update") == "1" { parts.append("订阅更新") }
+            if settingValue("ss_basic_rule_update") != "0",
+               !settingValue("ss_basic_rule_update").isEmpty {
+                parts.append("规则更新")
+            }
+            if settingValue("ss_basic_lt_cru_opts") == "1" { parts.append("定时测速") }
+            return parts.isEmpty ? "全部关闭" : parts.joined(separator: " · ")
+        default:
+            let onCount = group.settings.filter { $0.value.boolValue }.count
+            return onCount > 0 ? "\(onCount) 项开启" : ""
         }
     }
 
@@ -223,7 +361,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.2"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
     }
 
     private func checkHealth() async {
