@@ -309,9 +309,17 @@ struct RuleEditorView: View {
             HStack(spacing: 10) {
                 Image(systemName: option.id == targetID ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(option.id == targetID ? Color.fancyAccent : Color.gray)
-                Text(option.name)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(option.name)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail = option.detail {
+                        Text(detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 if let latencyMs = option.latencyMs {
                     Text("\(latencyMs) ms")

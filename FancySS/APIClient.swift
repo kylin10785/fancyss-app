@@ -109,6 +109,17 @@ struct APIClient {
         Int(id) ?? id
     }
 
+    /// 原始请求：返回状态码 + 数据，调用方自己处理特殊状态码（如删除节点 409）
+    private func performRaw(_ req: URLRequest) async throws -> (Int, Data) {
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            return (code, data)
+        } catch {
+            throw APIError.transport(error.localizedDescription)
+        }
+    }
+
     // MARK: - 基础
 
     func status() async throws -> StatusResponse {
@@ -238,5 +249,242 @@ struct APIClient {
     func subscribe() async throws {
         let _: OKResponse = try await perform(
             try makeRequest(path: "/api/subscribe", method: "POST", body: [:], timeout: 60))
+    }
+
+    // MARK: - v1.3.0 节点管理 / 订阅
+
+    /// 409 引用冲突的统一处理：返回冲突对象让 UI 弹「仍被引用，强制删除？」；
+    /// 成功返回 nil，其它失败抛 {error} 原文。
+    private func performDelete(path: String, body: [String: Any]) async throws -> ReferenceConflict? {
+        let req = try makeRequest(path: path, method: "POST", body: body, timeout: 60)
+        let (code, data) = try await performRaw(req)
+        if code == 409 {
+            if let conflict = try? JSONDecoder().decode(ReferenceConflict.self, from: data) {
+                return conflict
+            }
+            return ReferenceConflict(message: "仍被引用", references: [])
+        }
+        let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
+        if !(200..<300).contains(code) {
+            if let message = envelope?.message { throw APIError.server(message) }
+            if code == 401 || code == 403 { throw APIError.unauthorized }
+            throw APIError.http(code)
+        }
+        if envelope?.ok == false {
+            throw APIError.server(envelope?.message ?? "删除失败，接口未说明原因")
+        }
+        return nil
+    }
+
+    /// POST /api/nodes/add {links:"多行分享链接"}：全部行一次提交，
+    /// 失败 400 中文指明第几行；返回 {ok,apply,added,added_count,total}
+    func addNodes(links: String) async throws -> AddNodesResponse {
+        try await perform(
+            try makeRequest(path: "/api/nodes/add", method: "POST",
+                            body: ["links": links], timeout: 60))
+    }
+
+    /// POST /api/nodes/delete {id, force?}；被引用 409 返回冲突，force 清引用
+    func deleteNode(id: String, force: Bool) async throws -> ReferenceConflict? {
+        try await performDelete(path: "/api/nodes/delete",
+                                body: ["id": id, "force": force])
+    }
+
+    func subscriptions() async throws -> [Subscription] {
+        let resp: SubscriptionsResponse = try await perform(
+            try makeRequest(path: "/api/subscriptions", timeout: 15))
+        return resp.subscriptions
+    }
+
+    /// POST /api/subscriptions/save {id?,name,url,enabled,exclude,include}
+    /// 新建不带 id；exclude/include 为过滤规则字符串，原样发送
+    func saveSubscription(_ sub: Subscription) async throws -> MessageResponse {
+        var body: [String: Any] = [
+            "name": sub.name,
+            "url": sub.url,
+            "enabled": sub.enabled,
+            "exclude": sub.exclude,
+            "include": sub.include,
+        ]
+        if !sub.isLocalNew {
+            body["id"] = sub.id
+        }
+        return try await perform(
+            try makeRequest(path: "/api/subscriptions/save", method: "POST",
+                            body: body, timeout: 60))
+    }
+
+    /// POST /api/subscriptions/delete {id, remove_nodes?, force?}
+    /// remove_nodes 默认 true：连节点一起删，节点被引用时 409 返回冲突；
+    /// remove_nodes=false 只删订阅保留节点
+    func deleteSubscription(id: String, removeNodes: Bool = true,
+                            force: Bool = false) async throws -> ReferenceConflict? {
+        try await performDelete(
+            path: "/api/subscriptions/delete",
+            body: ["id": id, "remove_nodes": removeNodes, "force": force])
+    }
+
+    /// POST /api/subscriptions/update {id?}：空对象=全部，同步等待返回（无轮询）
+    func updateSubscription(id: String?) async throws -> SubscriptionUpdateResponse {
+        var body: [String: Any] = [:]
+        if let id {
+            body["id"] = id
+        }
+        return try await perform(
+            try makeRequest(path: "/api/subscriptions/update", method: "POST",
+                            body: body, timeout: 240))
+    }
+
+    // MARK: - v1.3.0 黑白名单
+
+    /// GET /api/lists：{white_domains,white_ips,black_domains,black_ips,apply_kind}
+    func lists() async throws -> AccessLists {
+        try await perform(try makeRequest(path: "/api/lists", timeout: 15))
+    }
+
+    /// POST /api/lists：只改传入字段，四组全量提交，返回 {ok,apply,counts}
+    func saveLists(_ lists: AccessLists) async throws -> ListsSaveResponse {
+        let body: [String: Any] = [
+            "white_domains": lists.whiteDomains,
+            "white_ips": lists.whiteIPs,
+            "black_domains": lists.blackDomains,
+            "black_ips": lists.blackIPs,
+        ]
+        return try await perform(
+            try makeRequest(path: "/api/lists", method: "POST",
+                            body: body, timeout: 60))
+    }
+
+    // MARK: - v1.3.0 虚拟组
+
+    /// GET /api/groups：{groups,strategies,targets,main_target}
+    func groupsResponse() async throws -> GroupsResponse {
+        try await perform(try makeRequest(path: "/api/groups", timeout: 15))
+    }
+
+    func groups() async throws -> [NodeGroup] {
+        try await groupsResponse().groups
+    }
+
+    /// 新建 POST /api/groups/add {name,strategy,member_ids,selected_member_id?}；
+    /// 编辑 POST /api/groups/update {id,name,strategy,member_ids,selected_member_id?}
+    /// id 为出站 id "group:<gid>"；manual 策略带 selected_member_id，
+    /// 切到其它策略时发空字符串清掉旧的手动选择
+    func saveGroup(_ group: NodeGroup) async throws -> MessageResponse {
+        var body: [String: Any] = [
+            "name": group.name,
+            "strategy": group.strategy,
+            "member_ids": group.memberIDs,
+        ]
+        if group.strategy == GroupStrategy.manual.rawValue {
+            if let selected = group.selectedMemberID, !selected.isEmpty {
+                body["selected_member_id"] = selected
+            }
+        } else if !group.isLocalNew {
+            body["selected_member_id"] = ""
+        }
+        let path: String
+        if group.isLocalNew {
+            path = "/api/groups/add"
+        } else {
+            path = "/api/groups/update"
+            body["id"] = group.id
+        }
+        return try await perform(
+            try makeRequest(path: path, method: "POST", body: body, timeout: 60))
+    }
+
+    /// POST /api/groups/delete {id, force?}；被引用 409 返回冲突，force 清引用
+    func deleteGroup(id: String, force: Bool) async throws -> ReferenceConflict? {
+        try await performDelete(path: "/api/groups/delete",
+                                body: ["id": id, "force": force])
+    }
+
+    /// POST /api/groups/select {id, node_id}：手动选择成员（node_id 空=清除）
+    func selectGroupMember(id: String, nodeID: String) async throws -> MessageResponse {
+        try await perform(
+            try makeRequest(path: "/api/groups/select", method: "POST",
+                            body: ["id": id, "node_id": nodeID], timeout: 60))
+    }
+
+    // MARK: - v1.3.0 更新管理
+
+    /// GET /api/update/check?refresh=1
+    func updateCheck() async throws -> UpdateCheckResponse {
+        try await perform(try makeRequest(path: "/api/update/check?refresh=1", timeout: 75))
+    }
+
+    /// POST /api/update/rules {force?}：202 {ok,state:"running"} 后台更新；
+    /// 已在进行中返回 409，此时不抛错、返回 running 状态让 UI 直接接上轮询
+    func updateRules(force: Bool = false) async throws -> RulesUpdateStatus {
+        let req = try makeRequest(path: "/api/update/rules", method: "POST",
+                                  body: ["force": force], timeout: 30)
+        let (code, data) = try await performRaw(req)
+        if code == 409 {
+            if let status = try? JSONDecoder().decode(RulesUpdateStatus.self, from: data) {
+                return status
+            }
+            return RulesUpdateStatus(state: "running", running: true)
+        }
+        let envelope = try? JSONDecoder().decode(ErrorEnvelope.self, from: data)
+        if !(200..<300).contains(code) {
+            if let message = envelope?.message { throw APIError.server(message) }
+            if code == 401 || code == 403 { throw APIError.unauthorized }
+            throw APIError.http(code)
+        }
+        if envelope?.ok == false {
+            throw APIError.server(envelope?.message ?? "规则更新触发失败，接口未说明原因")
+        }
+        if let status = try? JSONDecoder().decode(RulesUpdateStatus.self, from: data) {
+            return status
+        }
+        return RulesUpdateStatus(state: "running", running: true)
+    }
+
+    /// GET /api/update/rules/status：{state,running,ok,log_tail,rules}
+    func rulesUpdateStatus() async throws -> RulesUpdateStatus {
+        try await perform(try makeRequest(path: "/api/update/rules/status", timeout: 15))
+    }
+
+    // MARK: - v1.3.0 实时日志（xray / chinadns）
+
+    /// GET /api/runtime-log/status
+    func liveLogStatus() async throws -> LiveLogStatusResponse {
+        try await perform(try makeRequest(path: "/api/runtime-log/status", timeout: 15))
+    }
+
+    /// POST /api/runtime-log/enable {target, level?, ttl_min:5|10|15|30}
+    /// level 只有 xray 用（info/warning），chinadns 不发
+    func liveLogEnable(target: String, level: String?, ttlMin: Int) async throws -> MessageResponse {
+        var body: [String: Any] = ["target": target, "ttl_min": ttlMin]
+        if target == "xray", let level, level == "info" || level == "warning" {
+            body["level"] = level
+        }
+        return try await perform(
+            try makeRequest(path: "/api/runtime-log/enable", method: "POST",
+                            body: body, timeout: 30))
+    }
+
+    /// POST /api/runtime-log/disable {target}
+    func liveLogDisable(target: String) async throws -> MessageResponse {
+        try await perform(
+            try makeRequest(path: "/api/runtime-log/disable", method: "POST",
+                            body: ["target": target], timeout: 30))
+    }
+
+    /// GET /api/runtime-log/read?target=&lines=&offset=：增量读，next_offset 继续
+    func liveLogRead(target: String, lines: Int = 500,
+                     offset: Int = 0) async throws -> LiveLogReadResponse {
+        try await perform(
+            try makeRequest(
+                path: "/api/runtime-log/read?target=\(target)&lines=\(lines)&offset=\(offset)",
+                timeout: 15))
+    }
+
+    /// POST /api/runtime-log/clear {target}
+    func liveLogClear(target: String) async throws -> MessageResponse {
+        try await perform(
+            try makeRequest(path: "/api/runtime-log/clear", method: "POST",
+                            body: ["target": target], timeout: 15))
     }
 }

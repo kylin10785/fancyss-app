@@ -199,19 +199,7 @@ struct ShuntView: View {
     // MARK: - 出站选项（直连 / 主节点 / 设备组 / 节点）
 
     private func targetOptions() -> [TargetOption] {
-        var options: [TargetOption] = [
-            TargetOption(id: "direct", name: "直连"),
-            TargetOption(id: "main", name: "主节点"),
-        ]
-        for group in vm.shunt?.deviceGroups ?? [] {
-            options.append(TargetOption(id: "group:\(group.id)",
-                                        name: "\(group.name)（设备组）"))
-        }
-        options += vm.nodes.map {
-            TargetOption(id: $0.id, name: $0.name, latencyMs: $0.latencyMs)
-        }
-        var seen = Set<String>()
-        return options.filter { seen.insert($0.id).inserted }
+        vm.targetOptions()
     }
 
     private func targetName(for id: String) -> String {
@@ -315,7 +303,8 @@ struct ShuntView: View {
                     .foregroundStyle(Color.fancyAccent)
                 Text(group.name)
                     .font(.headline)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !group.matchLabel.isEmpty {
                     pill(group.matchLabel, color: .fancyAccent)
                 }
@@ -324,16 +313,14 @@ struct ShuntView: View {
                     pill("已停用", color: .orange)
                 }
             }
-            HStack(spacing: 8) {
+            // 流式排布：默认出站名完整显示，放不下换行不截断
+            FlowLayout(spacing: 6, lineSpacing: 4) {
                 Text("\(group.memberCount) 台设备")
                 if !group.modeLabel.isEmpty {
-                    Text("·")
-                    Text(group.modeLabel)
+                    Text("· \(group.modeLabel)")
                 }
                 if let target = group.defaultTarget {
-                    Text("·")
-                    Text("默认 → \(target.displayName)")
-                        .lineLimit(1)
+                    Text("· 默认 → \(target.displayName)")
                 }
             }
             .font(.caption)
@@ -344,20 +331,23 @@ struct ShuntView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(member.displayName)
                             .font(.subheadline)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         if !member.detailText.isEmpty {
                             Text(member.detailText)
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer()
-                    if !member.matchMode.isEmpty {
-                        pill(member.matchMode, color: .gray)
+                    // 可读文案（按 IP 匹配 / IPv6 不代理），不展示 ip/skip 代码
+                    if let label = member.matchModeLabel {
+                        pill(label, color: .gray)
                     }
-                    if !member.ipv6Mode.isEmpty {
-                        pill(member.ipv6Mode, color: .gray)
+                    if let label = member.ipv6ModeLabel {
+                        pill(label, color: .gray)
                     }
                 }
                 .opacity(member.enabled ? 1 : 0.5)
@@ -375,11 +365,13 @@ struct ShuntView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(rule.name)
                                 .font(.subheadline)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(rule.matchSummary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             targetLine(rule.target)
                         }
                         Spacer(minLength: 0)
@@ -476,7 +468,8 @@ struct ShuntView: View {
 
     private var remainingHeaderCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            // 第一行：标题 + 标签（流式排布，标签完整显示不截断）
+            FlowLayout(spacing: 8, lineSpacing: 6) {
                 Text("剩余主机")
                     .font(.headline)
                 pill("Xray 分流", color: .fancyAccent)
@@ -484,16 +477,24 @@ struct ShuntView: View {
                 if vm.draftChangeCount > 0 {
                     pill("待保存 \(vm.draftChangeCount) 处", color: .orange)
                 }
-                Spacer()
-                Text("兜底 \(vm.displayFallback?.displayName ?? "主节点")")
+            }
+            // 第二行：兜底出站名完整显示（可换行，不截断）
+            HStack(alignment: .top, spacing: 6) {
+                Text("兜底")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .fixedSize()
+                Text(vm.displayFallback?.displayName ?? "主节点")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.fancyAccent)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
 
             if let remaining = vm.shunt?.remaining {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    // gate 标签流式换行：「跟随主模式」「大陆白名单」等完整显示
+                    FlowLayout(spacing: 12, lineSpacing: 6) {
                         gateTag(icon: "arrow.triangle.branch", text: remaining.aclModeText)
                         if let gate = remaining.gate {
                             if gate.ingressText != remaining.aclModeText {
@@ -507,7 +508,7 @@ struct ShuntView: View {
                                 text: "自定义端口 \(gate.customPorts)")
                     }
                     if let gate = remaining.gate {
-                        HStack(spacing: 16) {
+                        FlowLayout(spacing: 16, lineSpacing: 6) {
                             checkItem("UDP 代理", checked: gate.udp)
                             checkItem("拦截 UDP 443", checked: gate.quicBlock)
                         }
@@ -523,7 +524,7 @@ struct ShuntView: View {
         Label(text, systemImage: icon)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func checkItem(_ title: String, checked: Bool) -> some View {
@@ -547,7 +548,8 @@ struct ShuntView: View {
                         HStack(spacing: 6) {
                             Text(rule.name)
                                 .font(.body.weight(.semibold))
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             if !rule.enabled {
                                 pill("已暂停", color: .orange)
                             }
@@ -558,7 +560,8 @@ struct ShuntView: View {
                         Text(matchDetailText(rule))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         targetLine(rule.target)
                     }
                     Spacer(minLength: 0)
@@ -590,21 +593,28 @@ struct ShuntView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 出站行：出站名优先完整显示（layoutPriority + 可微缩），
-    /// 流量用紧凑格式（8.04K/31K）靠右，不再挤截出站名
+    /// 出站行（两行布局）：第一行出站名完整显示（可换行、永不截断），
+    /// 第二行流量 + 延迟，不再和出站名抢同一行宽度
     private func targetLine(_ target: ShuntTarget) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.turn.down.right")
-                .font(.caption2)
-                .foregroundStyle(Color.fancyAccent)
-            Text(target.displayName)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.fancyAccent)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .layoutPriority(1)
-            Spacer(minLength: 6)
-            targetStats(target)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.caption2)
+                    .foregroundStyle(Color.fancyAccent)
+                    .padding(.top, 3)
+                Text(target.displayName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.fancyAccent)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            if target.uplink != nil || target.downlink != nil || target.latencyMs != nil {
+                HStack(spacing: 10) {
+                    targetStats(target)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 18)
+            }
         }
     }
 
@@ -642,16 +652,20 @@ struct ShuntView: View {
                         Text("剩余流量")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        // 兜底节点名完整显示（可换行），流量/延迟移第二行
                         Text(vm.displayFallback?.displayName ?? "—")
                             .font(.body.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .layoutPriority(1)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let fallback = vm.displayFallback,
+                           fallback.uplink != nil || fallback.downlink != nil
+                            || fallback.latencyMs != nil {
+                            HStack(spacing: 10) {
+                                targetStats(fallback)
+                            }
+                        }
                     }
                     Spacer(minLength: 6)
-                    if let fallback = vm.displayFallback {
-                        targetStats(fallback)
-                    }
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -847,22 +861,7 @@ struct ShuntView: View {
     }
 
     private func pill(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(color)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.15), in: Capsule())
-            .lineLimit(1)
-    }
-}
-
-private extension View {
-    /// List 里放自绘卡片：去掉系统行背景/分隔线，统一边距
-    func cardRow() -> some View {
-        listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+        TagPill(text: text, color: color)
     }
 }
 
@@ -907,9 +906,17 @@ struct NodePickerView: View {
             HStack(spacing: 10) {
                 Image(systemName: option.id == currentID ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(option.id == currentID ? Color.fancyAccent : Color.gray)
-                Text(option.name)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(option.name)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail = option.detail {
+                        Text(detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 if let latencyMs = option.latencyMs {
                     Text("\(latencyMs) ms")

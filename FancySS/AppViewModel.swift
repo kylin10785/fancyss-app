@@ -21,6 +21,9 @@ final class AppViewModel: ObservableObject {
     @Published var logLines: [String] = []
     @Published var traffic: TrafficResponse?
     @Published var detail: DetailResponse?
+    /// v1.3.0：虚拟节点（出站选择器要用）、订阅（首页概览要用）
+    @Published var groups: [NodeGroup] = []
+    @Published var subscriptions: [Subscription] = []
 
     @Published var isLoading = false
     @Published var busyMessage: String?
@@ -203,6 +206,23 @@ final class AppViewModel: ObservableObject {
         }
         // 流量单独取，失败不影响首页
         traffic = try? await client.traffic()
+        // 运行概览卡数据：detail（时长/内存/规则数）+ 订阅更新时间，
+        // 旧后端没有这些接口时保持旧值/空，概览卡显示「—」
+        if let fresh = try? await client.detail() {
+            detail = fresh
+        }
+        if let fresh = try? await client.subscriptions() {
+            subscriptions = fresh
+        }
+    }
+
+    /// 首页概览「订阅更新」：优先订阅列表里最近一次更新时间，
+    /// 其次 status/detail 可能带的 subscription_updated_at
+    var subscriptionUpdatedText: String? {
+        let times = subscriptions.compactMap { formatTimestamp($0.updatedAt) }
+        if let latest = times.max() { return latest }
+        return formatTimestamp(status?.subscriptionUpdatedAt)
+            ?? formatTimestamp(detail?.subscriptionUpdatedAt)
     }
 
     func refreshNodes(using client: APIClient) async {
@@ -214,6 +234,45 @@ final class AppViewModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+        if let fresh = try? await client.groups() {
+            groups = fresh
+        }
+    }
+
+    /// 拉虚拟节点列表（失败抛错给页面显示；成功更新 vm.groups 供选择器用）
+    func loadGroups(using client: APIClient) async throws {
+        groups = try await client.groups()
+    }
+
+    /// 拉订阅列表（失败抛错给页面显示）
+    func loadSubscriptions(using client: APIClient) async throws {
+        subscriptions = try await client.subscriptions()
+    }
+
+    /// 出站选择项：直连 / 主节点 / 设备组 / 虚拟节点 / 全部节点
+    func targetOptions() -> [TargetOption] {
+        var options: [TargetOption] = [
+            TargetOption(id: "direct", name: "直连"),
+            TargetOption(id: "main", name: "主节点"),
+        ]
+        // 虚拟组出站 id 为 group:<gid>，与设备组的 group:<id> 同前缀：
+        // 虚拟组先入列，去重时优先保留虚拟组
+        for group in groups {
+            options.append(TargetOption(
+                id: group.targetID, name: group.name,
+                latencyMs: group.currentLatencyMs
+                    ?? nodes.first { $0.id == group.currentID }?.latencyMs,
+                detail: "虚拟节点 · \(group.strategyLabel ?? GroupStrategy.label(for: group.strategy))"))
+        }
+        for group in shunt?.deviceGroups ?? [] {
+            options.append(TargetOption(id: "group:\(group.id)",
+                                        name: group.name, detail: "设备组"))
+        }
+        options += nodes.map {
+            TargetOption(id: $0.id, name: $0.name, latencyMs: $0.latencyMs)
+        }
+        var seen = Set<String>()
+        return options.filter { seen.insert($0.id).inserted }
     }
 
     /// 有待保存草稿时下拉刷新不覆盖草稿：服务端数据照常更新
@@ -241,6 +300,10 @@ final class AppViewModel: ObservableObject {
         dns = try? await client.dns()
         // 旧接口没有 summary 时，状态条流量总计靠 /api/traffic 兜底
         traffic = try? await client.traffic()
+        // 虚拟节点进出站选择器；旧后端没有该接口时保持空
+        if let fresh = try? await client.groups() {
+            groups = fresh
+        }
         return ok
     }
 

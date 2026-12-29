@@ -262,11 +262,3 @@ struct DetailView: View {
     }
 }
 
-private extension View {
-    /// List 里放自绘卡片：去掉系统行背景/分隔线，统一边距
-    func cardRow() -> some View {
-        listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-    }
-}

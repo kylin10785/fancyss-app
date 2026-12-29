@@ -48,6 +48,23 @@ struct SettingsView: View {
                     Text("默认地址 http://192.168.50.1:8899。Token 存在本机钥匙串里。首次打开会请求本地网络权限，请允许。改完地址/token 后切回首页下拉刷新。")
                 }
                 remoteSettingsSection
+                Section("高级") {
+                    NavigationLink {
+                        ListsView(settings: settings, vm: vm)
+                    } label: {
+                        Label("黑白名单", systemImage: "list.bullet.rectangle")
+                    }
+                    NavigationLink {
+                        GroupsView(settings: settings, vm: vm)
+                    } label: {
+                        Label("虚拟节点", systemImage: "square.stack.3d.up")
+                    }
+                    NavigationLink {
+                        UpdateView(settings: settings, vm: vm)
+                    } label: {
+                        Label("更新管理", systemImage: "arrow.up.circle")
+                    }
+                }
                 Section("外观") {
                     Picker("外观模式", selection: $appearanceRaw) {
                         ForEach(AppearanceMode.allCases) { mode in
@@ -203,7 +220,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
     }
 
     private func checkHealth() async {
