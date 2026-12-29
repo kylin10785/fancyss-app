@@ -182,6 +182,7 @@ struct NodesView: View {
             }
         }
         .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(cornerRadius: 14)
         .contentShape(Rectangle())
     }

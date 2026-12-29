@@ -14,6 +14,7 @@ struct ListsView: View {
     @State private var isLoading = false
     @State private var loadError: String?
     @State private var phase: ApplyPhase = .idle
+    @State private var applyStartedAt: Date?
     @State private var saveError: String?
 
     private var draft: AccessLists {
@@ -142,11 +143,17 @@ struct ListsView: View {
                     ProgressView().controlSize(.small)
                     Text(restart ? "正在重启插件…" : "正在热重载…")
                         .font(.subheadline.weight(.medium))
+                    ApplyElapsedText(start: applyStartedAt)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 case .restarting:
                     ProgressView().controlSize(.small)
                     Text("正在重启插件…")
                         .font(.subheadline.weight(.medium))
+                    ApplyElapsedText(start: applyStartedAt)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 case .succeeded(let message):
                     Image(systemName: "checkmark.circle.fill")
@@ -222,6 +229,7 @@ struct ListsView: View {
     private func save() async {
         guard phase == .idle, changeCount > 0 else { return }
         let lists = draft
+        applyStartedAt = Date()
         phase = .applying(restart: baseline?.applyKind == "restart")
         do {
             let resp = try await settings.client.saveLists(lists)
@@ -232,9 +240,9 @@ struct ListsView: View {
             }
             let message: String
             switch mode {
-            case "restart": message = "已应用（全重启）"
-            case "none": message = "已保存"
-            default: message = "热重载完成"
+            case "restart": message = applyDoneMessage("已应用（全重启）", startedAt: applyStartedAt)
+            case "none": message = applyDoneMessage("已保存", startedAt: applyStartedAt)
+            default: message = applyDoneMessage("热重载完成", startedAt: applyStartedAt)
             }
             phase = .succeeded(message)
             // 以提交内容为新基线，再静默拉一次对齐服务端规范化结果

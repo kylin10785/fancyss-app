@@ -47,6 +47,8 @@ final class AppViewModel: ObservableObject {
     private var baselineFallbackID: String?
 
     @Published private(set) var applyPhase: ApplyPhase = .idle
+    /// 本次保存开始时刻（悬浮条显示已用秒数）
+    @Published private(set) var applyStartedAt: Date?
     /// 保存失败的错误原文（分流页弹框，草稿保留）
     @Published var applyError: String?
 
@@ -555,6 +557,7 @@ final class AppViewModel: ObservableObject {
         let predictedRestart = draftNeedsRestart
         let fallbackID = draftFallback?.id ?? shunt?.fallback?.id ?? "main"
         applyError = nil
+        applyStartedAt = Date()
         applyPhase = .applying(restart: predictedRestart)
         do {
             let resp = try await client.shuntApply(rules: draft, fallbackTargetID: fallbackID)
@@ -565,9 +568,9 @@ final class AppViewModel: ObservableObject {
             }
             let message: String
             switch mode {
-            case "restart": message = "已应用（全重启）"
-            case "none": message = "已保存"
-            default: message = "热重载完成"
+            case "restart": message = applyDoneMessage("已应用（全重启）", startedAt: applyStartedAt)
+            case "none": message = applyDoneMessage("已保存", startedAt: applyStartedAt)
+            default: message = applyDoneMessage("热重载完成", startedAt: applyStartedAt)
             }
             applyPhase = .succeeded(message)
             // 打勾展示期间刷新服务端数据（新规则拿到真实 id、流量更新）；

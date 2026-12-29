@@ -145,11 +145,17 @@ struct ShuntView: View {
                     ProgressView().controlSize(.small)
                     Text(restart ? "正在重启插件…" : "正在热重载…")
                         .font(.subheadline.weight(.medium))
+                    ApplyElapsedText(start: vm.applyStartedAt)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 case .restarting:
                     ProgressView().controlSize(.small)
                     Text("正在重启插件…")
                         .font(.subheadline.weight(.medium))
+                    ApplyElapsedText(start: vm.applyStartedAt)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 case .succeeded(let message):
                     Image(systemName: "checkmark.circle.fill")
@@ -468,8 +474,8 @@ struct ShuntView: View {
 
     private var remainingHeaderCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // 第一行：标题 + 标签（流式排布，标签完整显示不截断）
-            FlowLayout(spacing: 8, lineSpacing: 6) {
+            // 第一行：标题 + 标签（固定横排）
+            HStack(spacing: 8) {
                 Text("剩余主机")
                     .font(.headline)
                 pill("Xray 分流", color: .fancyAccent)
@@ -477,6 +483,7 @@ struct ShuntView: View {
                 if vm.draftChangeCount > 0 {
                     pill("待保存 \(vm.draftChangeCount) 处", color: .orange)
                 }
+                Spacer(minLength: 0)
             }
             // 第二行：兜底出站名完整显示（可换行，不截断）
             HStack(alignment: .top, spacing: 6) {
@@ -492,9 +499,9 @@ struct ShuntView: View {
             }
 
             if let remaining = vm.shunt?.remaining {
+                // gate 两行固定网格：第一行模式/入口/端口，第二行 UDP/QUIC
                 VStack(alignment: .leading, spacing: 8) {
-                    // gate 标签流式换行：「跟随主模式」「大陆白名单」等完整显示
-                    FlowLayout(spacing: 12, lineSpacing: 6) {
+                    HStack(spacing: 14) {
                         gateTag(icon: "arrow.triangle.branch", text: remaining.aclModeText)
                         if let gate = remaining.gate {
                             if gate.ingressText != remaining.aclModeText {
@@ -502,15 +509,17 @@ struct ShuntView: View {
                             }
                             gateTag(icon: "number", text: gate.portsText)
                         }
-                    }
-                    if let gate = remaining.gate, !gate.customPorts.isEmpty {
-                        gateTag(icon: "slider.horizontal.3",
-                                text: "自定义端口 \(gate.customPorts)")
+                        Spacer(minLength: 0)
                     }
                     if let gate = remaining.gate {
-                        FlowLayout(spacing: 16, lineSpacing: 6) {
+                        HStack(spacing: 16) {
                             checkItem("UDP 代理", checked: gate.udp)
                             checkItem("拦截 UDP 443", checked: gate.quicBlock)
+                            if !gate.customPorts.isEmpty {
+                                gateTag(icon: "slider.horizontal.3",
+                                        text: "自定义端口 \(gate.customPorts)")
+                            }
+                            Spacer(minLength: 0)
                         }
                     }
                 }
@@ -524,13 +533,17 @@ struct ShuntView: View {
         Label(text, systemImage: icon)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private func checkItem(_ title: String, checked: Bool) -> some View {
         Label(title, systemImage: checked ? "checkmark.square.fill" : "square")
             .font(.caption)
             .foregroundStyle(checked ? Color.fancyAccent : Color.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     private func ruleRow(index: Int, rule: ShuntRule) -> some View {

@@ -238,3 +238,23 @@ func formatTimestamp(_ raw: String?) -> String? {
     }
     return String(text.prefix(16))
 }
+
+
+/// 保存应用已用秒数（0.1s 精度，fancyss 网页同款）：进行中实时跳动
+struct ApplyElapsedText: View {
+    let start: Date?
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { context in
+            let elapsed = start.map { max(0, context.date.timeIntervalSince($0)) } ?? 0
+            Text(String(format: "%.1fs", elapsed))
+                .monospacedDigit()
+        }
+    }
+}
+
+/// 耗时文案：如「热重载完成 · 1.2s」
+func applyDoneMessage(_ base: String, startedAt: Date?) -> String {
+    guard let startedAt else { return base }
+    let elapsed = max(0, Date().timeIntervalSince(startedAt))
+    return base + String(format: " · %.1fs", elapsed)
+}
